@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"bytes"
+	"compress/gzip"
 	"io"
 	"net"
 	"net/http"
@@ -96,8 +97,7 @@ func (p Proxy) Handler() http.Handler {
 		ModifyResponse: func(resp *http.Response) error {
 			var hashes []string
 			if rewriteHTML && isHTML(resp) {
-				b, err := io.ReadAll(resp.Body)
-				resp.Body.Close()
+				b, err := readBody(resp)
 				if err != nil {
 					return err
 				}
@@ -146,9 +146,14 @@ func (p Proxy) Handler() http.Handler {
 			}
 		}
 		r.URL.Path, r.URL.RawPath = path, ""
-		// Get HTML uncompressed so it can be changed.
-		if rewriteHTML && strings.Contains(r.Header.Get("Accept"), "text/html") {
-			r.Header.Del("Accept-Encoding")
+		// HTML must come uncompressed or gzipped so it can be changed. Pages
+		// can be fetched without text/html in Accept (service workers).
+		if rewriteHTML {
+			if strings.Contains(r.Header.Get("Accept"), "text/html") || !acceptsGzip(r.Header.Get("Accept-Encoding")) {
+				r.Header.Del("Accept-Encoding") // the transport decompresses
+			} else {
+				r.Header.Set("Accept-Encoding", "gzip")
+			}
 		}
 		rp.ServeHTTP(w, r)
 	})
@@ -183,11 +188,41 @@ func forwardHeaders(pr *httputil.ProxyRequest) {
 	h.Set("X-Forwarded-Proto", "http")
 }
 
-// isHTML: an uncompressed HTML response with a body.
+// isHTML: an HTML response with a body, uncompressed or gzipped.
 func isHTML(resp *http.Response) bool {
-	return resp.Request.Method != http.MethodHead &&
-		strings.HasPrefix(resp.Header.Get("Content-Type"), "text/html") &&
-		resp.Header.Get("Content-Encoding") == ""
+	if resp.Request.Method == http.MethodHead || resp.StatusCode < 200 ||
+		resp.StatusCode == http.StatusNoContent || resp.StatusCode == http.StatusNotModified {
+		return false
+	}
+	ce := resp.Header.Get("Content-Encoding")
+	return strings.HasPrefix(resp.Header.Get("Content-Type"), "text/html") && (ce == "" || ce == "gzip")
+}
+
+// readBody reads the response body, gunzipped.
+func readBody(resp *http.Response) ([]byte, error) {
+	defer resp.Body.Close()
+	if resp.Header.Get("Content-Encoding") != "gzip" {
+		return io.ReadAll(resp.Body)
+	}
+	resp.Header.Del("Content-Encoding")
+	zr, err := gzip.NewReader(resp.Body)
+	if err == io.EOF {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return io.ReadAll(zr)
+}
+
+func acceptsGzip(ae string) bool {
+	for _, e := range strings.Split(ae, ",") {
+		name, params, _ := strings.Cut(e, ";")
+		if strings.EqualFold(strings.TrimSpace(name), "gzip") {
+			return strings.ReplaceAll(params, " ", "") != "q=0"
+		}
+	}
+	return false
 }
 
 // injectTags adds tags right after <head>.

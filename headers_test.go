@@ -1,6 +1,8 @@
 package gateway
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"io"
 	"net/http"
@@ -82,5 +84,50 @@ func TestScopeCookies(t *testing.T) {
 	got = do(h, spoofed()).Header["Set-Cookie"]
 	if got[0] != "a=1; Path=/; HttpOnly" || got[1] != "b=2" {
 		t.Errorf("tcp cookies changed: %q", got)
+	}
+}
+
+// A page fetched without text/html in Accept (service worker) may come
+// gzipped: it still gets the scripts and the hashes.
+func TestGzipHTML(t *testing.T) {
+	var gotAE []string
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAE = append(gotAE, r.Header.Get("Accept-Encoding"))
+		w.Header().Set("Content-Type", "text/html")
+		if r.Header.Get("Accept-Encoding") != "gzip" {
+			io.WriteString(w, "<html><head><script>c</script></head></html>")
+			return
+		}
+		w.Header().Set("Content-Encoding", "gzip")
+		zw := gzip.NewWriter(w)
+		io.WriteString(zw, "<html><head><script>c</script></head></html>")
+		zw.Close()
+	}))
+	defer s.Close()
+	h := Proxy{Target: strings.TrimPrefix(s.URL, "http://"), Prefix: "/app/x", CSP: CSPEnforce,
+		Scripts: []Script{{Name: "a.js", Code: "1"}}}.Handler()
+
+	r := httptest.NewRequest("GET", "/app/x/", nil)
+	r.Header.Set("Accept", "*/*")
+	r.Header.Set("Accept-Encoding", "gzip, deflate, br, zstd")
+	resp := do(h, r)
+	b, _ := io.ReadAll(resp.Body)
+	if resp.Header.Get("Content-Encoding") != "" || !bytes.Contains(b, []byte(`<head><script src="/app/x/__fygoos/a.js"></script><script>c</script>`)) {
+		t.Errorf("gzip page: %q %s", resp.Header.Get("Content-Encoding"), b)
+	}
+	if !strings.Contains(resp.Header.Get("Content-Security-Policy"), "'sha256-Ln0sA6lQeuJl7PW1NWiFpTOTogKdJBOUmXJloaJa78Y='") {
+		t.Errorf("no hash: %s", resp.Header.Get("Content-Security-Policy"))
+	}
+	r.Header.Set("Accept-Encoding", "br")
+	do(h, r)
+	r.Header.Set("Accept", "text/html")
+	r.Header.Set("Accept-Encoding", "gzip")
+	do(h, r)
+	// gzip only; none (the transport then asks for gzip and decompresses).
+	if strings.Join(gotAE, "|") != "gzip|gzip|gzip" {
+		t.Errorf("app got Accept-Encoding %q", gotAE)
+	}
+	if !acceptsGzip("br, gzip;q=0.5") || acceptsGzip("gzip;q=0") || acceptsGzip("br") {
+		t.Error("acceptsGzip")
 	}
 }
