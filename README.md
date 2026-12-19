@@ -26,15 +26,27 @@ gateway -socket "$TRIM_APPDEST/app.sock" -settings "$TRIM_PKGVAR/settings" \
 | `-theme-storage key=value` | With `-theme`: localStorage default for apps that keep the theme mode there (qui: `theme=system`). Repeatable. |
 | `-inject file.js` | Load an app-specific script first in every page. Repeatable. |
 | `-unavailable` | Message shown while the app is not answering. |
+| `-csp off\|report\|enforce` | Content-Security-Policy on the app's responses: `script-src 'self'` plus hashes of the page's inline scripts, `object-src 'none'`, `base-uri 'self'`. Violations are logged. Default `off`. |
+| `-csp-extra "directive sources"` | Add to the policy, e.g. `"worker-src 'self' blob:"`. Repeatable. |
 
 Responses are streamed (SSE) and WebSockets pass through.
+
+## Security
+
+Through the FygoOS gateway the app runs on the FygoOS origin: an XSS in the app can act as the logged-in FygoOS user. `-csp` reduces that risk; for apps showing third-party content, a separate origin (new tab on the external port, or a reverse proxy subdomain with HTTPS) is safer. The gateway also:
+
+- never passes `Forwarded`, `X-Forwarded-*`, `X-Real-IP` or `True-Client-IP` as sent; on the TCP port it sets `X-Forwarded-For`/`X-Real-IP` to the peer and removes `X-Trim-*` (FygoOS identity headers), on the socket it keeps those from FygoOS;
+- limits cookies set for `/` on the socket to the prefix;
+- times out slow request headers (10 s) and idle connections (120 s), caps the TCP port at 512 connections, and closes every connection, WebSockets included, when the port changes or is turned off.
+
+Details: [docs/index.html](https://htmlpreview.github.io/?https://github.com/ValentinDoche/gateway-fygoos/blob/main/docs/index.html#security).
 
 ## Library
 
 For apps with special needs, import `github.com/ValentinDoche/gateway-fygoos`:
 
-- `gateway.Serve(ctx, handler, socket, settings)`: socket + port handling around any handler (OpenSpeedTest uses it with its own server).
-- `gateway.Proxy{...}.Handler()`: the proxy, with `Scripts` and a `ModifyResponse` hook.
+- `gateway.Serve(ctx, handler, socket, settings)`: socket + port handling around any handler (OpenSpeedTest uses it with its own server). `gateway.FromSocket(r)` tells which listener a request came from.
+- `gateway.Proxy{...}.Handler()`: the proxy, with `Scripts`, `CSP`/`CSPExtra` and a `ModifyResponse` hook.
 - `gateway.ThemeScript(storage)`: the theme script.
 
 ## Use in a package
@@ -42,7 +54,7 @@ For apps with special needs, import `github.com/ValentinDoche/gateway-fygoos`:
 Pin it as a Go tool in the package's `src/go.mod` (Go 1.24+), so `go mod tidy` keeps it:
 
 ```bash
-cd src && go get -tool github.com/ValentinDoche/gateway-fygoos/cmd/gateway@v1.0.0
+cd src && go get -tool github.com/ValentinDoche/gateway-fygoos/cmd/gateway@v1.1.0
 ```
 
 and build it in `build.sh`:
@@ -53,7 +65,7 @@ and build it in `build.sh`:
   github.com/ValentinDoche/gateway-fygoos/cmd/gateway)
 ```
 
-A package with its own server imports the library instead (`go get github.com/ValentinDoche/gateway-fygoos@v1.0.0`).
+A package with its own server imports the library instead (`go get github.com/ValentinDoche/gateway-fygoos@v1.1.0`).
 
 ## Develop
 

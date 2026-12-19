@@ -6,8 +6,9 @@
 //   - serves a handler on that socket and on the TCP port from the package's
 //     settings file (localhost only, or all addresses with external access),
 //     re-reading it every 5 seconds: [Serve];
-//   - provides a reverse proxy to the app, with script injection and a
-//     response hook: [Proxy];
+//   - provides a reverse proxy to the app, with script injection, safe
+//     client headers, an optional Content-Security-Policy and a response
+//     hook: [Proxy], [CSPMode];
 //   - provides a script that makes the app's auto theme follow FygoOS:
 //     [ThemeScript].
 //

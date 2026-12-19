@@ -73,6 +73,12 @@
   <a class="sub" href="#hook-request">Requests</a>
   <a class="sub" href="#hook-routes">Extra routes</a>
   <a class="sub" href="#hook-server">Own server</a>
+  <a href="#security">Security</a>
+  <a class="sub" href="#sec-origin">Shared origin</a>
+  <a class="sub" href="#sec-csp">Content-Security-Policy</a>
+  <a class="sub" href="#sec-headers">Client headers</a>
+  <a class="sub" href="#sec-cookies">Cookies</a>
+  <a class="sub" href="#sec-conns">Timeouts, connections</a>
   <a href="#api">Library reference</a>
   <a href="#examples">Examples</a>
   <a href="#troubleshooting">Troubleshooting</a>
@@ -165,7 +171,7 @@ open_mode=window</code></pre>
   <tr><td><code>port_access</code></td><td><code>true</code> / <code>false</code></td><td>Gateway. <code>false</code>: listen on <code>127.0.0.1:&lt;port&gt;</code>. <code>true</code>: listen on <code>:&lt;port&gt;</code>.</td></tr>
   <tr><td><code>open_mode</code></td><td><code>window</code> / <code>tab</code></td><td>Package scripts only. With External access on and <code>tab</code>, they rewrite the desktop entry to <code>"type": "url", "protocol": "http", "port": "&lt;port&gt;"</code>.</td></tr>
 </table>
-<p>When the port changes, the gateway closes the old one (waiting up to 5 s for open requests) and opens the new one. If the port is taken, it logs the error and retries every 5 seconds. The package scripts should check the port before saving (see <code>write_settings</code> in qui-fygoos).</p>
+<p>When the port changes or is turned off, the gateway closes the old one (waiting up to 5 s for open requests, then closing every connection, WebSockets included) and opens the new one. If the port is taken, it logs the error and retries every 5 seconds. The package scripts should check the port before saving (see <code>write_settings</code> in qui-fygoos).</p>
 
 <h2 id="flags">Command flags</h2>
 <table>
@@ -179,6 +185,8 @@ open_mode=window</code></pre>
   <tr><td><code>-theme-storage key=value</code></td><td>none</td><td>With <code>-theme</code>: set a localStorage key on first load if it is not set. Repeatable.</td></tr>
   <tr><td><code>-inject file.js</code></td><td>none</td><td>Add an app-specific script to every page. Repeatable. See <a href="#scripts">Adding a script</a>.</td></tr>
   <tr><td><code>-unavailable</code></td><td>generic text</td><td>Message (HTTP 502) shown while the app is not answering, e.g. during startup.</td></tr>
+  <tr><td><code>-csp off|report|enforce</code></td><td><code>off</code></td><td>Add a <a href="#sec-csp">Content-Security-Policy</a> to the app's responses, report-only or enforced.</td></tr>
+  <tr><td><code>-csp-extra "directive sources"</code></td><td>none</td><td>Add sources or directives to the policy, e.g. <code>-csp-extra "worker-src 'self' blob:"</code>. Several directives can be separated by <code>;</code>. Repeatable.</td></tr>
 </table>
 
 <h2 id="prefix">Base URL and prefix</h2>
@@ -327,18 +335,78 @@ gateway.Serve(ctx, mux, *socket, *settings)</code></pre>
 }</code></pre>
 <p>The handler must accept paths with and without the prefix.</p>
 
+<h2 id="security">Security</h2>
+<h3 id="sec-origin">Shared origin</h3>
+<p>Through the FygoOS gateway, the app window runs on the FygoOS origin. That is what makes the theme script work, but it also means that a script injected into the app (XSS) runs with the rights of the FygoOS session: it can call the FygoOS API as the logged-in admin. The gateway cannot remove that risk, it can only reduce it:</p>
+<ul>
+  <li>a <a href="#sec-csp">Content-Security-Policy</a> that blocks injected scripts;</li>
+  <li><a href="#sec-cookies">cookies</a> limited to the prefix, so FygoOS and other apps do not get them.</li>
+</ul>
+<p>For apps that display third-party content (Sonarr shows data from indexers), a separate origin is safer: the new-tab mode on the external port, or a reverse proxy on its own subdomain with HTTPS. The new-tab mode is plain HTTP: beyond the LAN, put HTTPS in front with a reverse proxy.</p>
+
+<h3 id="sec-csp">Content-Security-Policy</h3>
+<p>With <code>-csp report</code> or <code>-csp enforce</code> (library: <code>Proxy.CSP</code>), every response from the app gets this policy, as <code>Content-Security-Policy-Report-Only</code> or <code>Content-Security-Policy</code>:</p>
+<pre><code>script-src 'self' 'sha256-…'; object-src 'none'; base-uri 'self'; report-uri &lt;prefix&gt;/__fygoos/csp-report</code></pre>
+<ul>
+  <li>The gateway reads each HTML page (it already does for script injection) and adds a <code>sha256</code> hash for each inline <code>&lt;script&gt;</code> in it, so the app's own inline scripts run. Scripts that arrive later in the page (injected text, inline event handlers such as <code>onerror=</code>, <code>javascript:</code> links, <code>eval</code>) are blocked. There is no <code>'unsafe-inline'</code>; adding it with <code>-csp-extra</code> has no effect, browsers ignore it when hashes are present.</li>
+  <li>Scripts added by the gateway are served from <code>'self'</code>, so they pass.</li>
+  <li>Non-HTML responses get the policy without hashes, which also covers documents such as SVG files opened directly.</li>
+  <li>If the app sets its own policy, it is kept: the gateway adds its header next to it, and browsers apply both, so the result is never weaker than the app's policy. A strict app policy can block the gateway's scripts; check in report mode first.</li>
+  <li>Violations are posted to <code>&lt;prefix&gt;/__fygoos/csp-report</code> and written to the gateway log (body up to 16 KiB, at most 10 lines a minute, then a count), e.g.<br><code>csp report: "script-src-attr" blocked "inline" on "http://nas/app/x/"</code></li>
+</ul>
+<p>To adopt it for an app: start with <code>-csp report</code>, use the app (every page, search, settings), check <code>gateway.log</code> and the browser console, then add what is legitimately needed with <code>-csp-extra</code> and switch to <code>enforce</code>. Common additions:</p>
+<table>
+  <tr><th>App uses</th><th>Flag</th></tr>
+  <tr><td>Workers from <code>blob:</code> URLs (Sonarr's search)</td><td><code>-csp-extra "worker-src 'self' blob:"</code></td></tr>
+  <tr><td><code>eval</code> or <code>new Function</code></td><td><code>-csp-extra "script-src 'unsafe-eval'"</code></td></tr>
+  <tr><td>Scripts from a CDN</td><td><code>-csp-extra "script-src https://cdn.example.com"</code></td></tr>
+</table>
+<p>Sources are added to an existing directive (<code>'none'</code> is dropped when a source is added). The policy only restricts scripts, plugins and <code>&lt;base&gt;</code>: styles, images and connections are not affected.</p>
+
+<h3 id="sec-headers">Client headers</h3>
+<p>The app sees every request coming from <code>127.0.0.1</code>, so headers that carry the client address must not be passed as the client sent them, or anyone could claim to be local. The proxy (<code>ReverseProxy.Rewrite</code>):</p>
+<ul>
+  <li>always removes <code>Forwarded</code>, <code>X-Forwarded-For</code>, <code>X-Forwarded-Host</code>, <code>X-Forwarded-Proto</code>, <code>X-Real-IP</code> and <code>True-Client-IP</code>;</li>
+  <li>on the TCP port: sets <code>X-Forwarded-For</code> and <code>X-Real-IP</code> to the peer address and <code>X-Forwarded-Proto: http</code>, and removes <code>X-Trim-*</code> headers (FygoOS identity headers, which only the FygoOS gateway may send);</li>
+  <li>on the socket: keeps <code>X-Trim-*</code>, <code>X-Forwarded-For</code> and <code>X-Real-IP</code> as the FygoOS gateway sent them;</li>
+  <li>passes the <code>Host</code> header as the client sent it.</li>
+</ul>
+<p>With a reverse proxy in front of the external port, the app sees the reverse proxy's address, not the client's.</p>
+<p>Handlers can tell the listener apart with <code>gateway.FromSocket(r)</code>: true for requests that came in on the socket through <code>Serve</code>, false otherwise (also for handlers used outside <code>Serve</code>).</p>
+<pre><code>h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	if !gateway.FromSocket(r) &amp;&amp; strings.HasPrefix(r.URL.Path, "/app/myapp/admin") {
+		http.Error(w, "only from the FygoOS window", http.StatusForbidden)
+		return
+	}
+	proxy.ServeHTTP(w, r)
+})</code></pre>
+
+<h3 id="sec-cookies">Cookies</h3>
+<p>On the socket, <code>Set-Cookie</code> headers with <code>Path=/</code> or no path get <code>Path=&lt;prefix&gt;</code> (e.g. <code>/app/qui</code>), so the browser only sends them to this app and not to FygoOS or other apps on the same origin. Other paths are kept. The TCP port is a separate origin and is not changed.</p>
+
+<h3 id="sec-conns">Timeouts and connections</h3>
+<ul>
+  <li>Both listeners: 10 s to read request headers, 120 s idle keep-alive. No read or write timeout, so SSE, WebSockets and long uploads work.</li>
+  <li>TCP port: at most 512 connections; more are closed at once.</li>
+  <li>When the port changes or External access is turned off, every connection on the old address is closed, WebSockets included.</li>
+  <li>The socket has mode 0666 (the FygoOS gateway's user is not known). If it cannot be set up or stops serving, <code>Serve</code> returns an error and the command exits, so the package status shows it.</li>
+</ul>
+
 <h2 id="api">Library reference</h2>
 <table>
   <tr><th>Name</th><th>Description</th></tr>
-  <tr><td><code>Serve(ctx, h, socket, settings) error</code></td><td>Serves <code>h</code> on the Unix socket (mode 0666) and on the port from the settings file, re-read every 5 s. Returns on <code>SIGTERM</code>, <code>SIGINT</code> or when <code>ctx</code> is done, and removes the socket.</td></tr>
+  <tr><td><code>Serve(ctx, h, socket, settings) error</code></td><td>Serves <code>h</code> on the Unix socket (mode 0666) and on the port from the settings file, re-read every 5 s. Returns nil on <code>SIGTERM</code>, <code>SIGINT</code> or when <code>ctx</code> is done, an error if the socket fails, and removes the socket. See <a href="#sec-conns">Timeouts and connections</a>.</td></tr>
+  <tr><td><code>FromSocket(r) bool</code></td><td>Whether <code>r</code> came in on the socket (through <code>Serve</code>).</td></tr>
   <tr><td><code>Proxy</code></td><td>Reverse proxy configuration (fields below).</td></tr>
   <tr><td><code>Proxy.Target</code></td><td>App address, <code>host:port</code>.</td></tr>
   <tr><td><code>Proxy.Prefix</code></td><td>Gateway prefix. Added to requests that lack it, unless <code>StripPrefix</code>.</td></tr>
   <tr><td><code>Proxy.StripPrefix</code></td><td>Forward paths without the prefix.</td></tr>
   <tr><td><code>Proxy.Scripts</code></td><td><code>[]Script</code>, served at <code>&lt;prefix&gt;/__fygoos/&lt;Name&gt;</code> and added after <code>&lt;head&gt;</code>, in order.</td></tr>
-  <tr><td><code>Proxy.ModifyResponse</code></td><td><code>func(*http.Response) error</code>, runs after script injection.</td></tr>
+  <tr><td><code>Proxy.CSP</code></td><td><code>CSPMode</code>: <code>CSPOff</code> (or empty), <code>CSPReport</code>, <code>CSPEnforce</code>. Any other value panics in <code>Handler</code>. See <a href="#sec-csp">Content-Security-Policy</a>.</td></tr>
+  <tr><td><code>Proxy.CSPExtra</code></td><td><code>[]string</code>, directives added to the policy.</td></tr>
+  <tr><td><code>Proxy.ModifyResponse</code></td><td><code>func(*http.Response) error</code>, runs after the gateway's changes (scripts, policy, cookies), so it can adjust them.</td></tr>
   <tr><td><code>Proxy.Unavailable</code></td><td>Message for HTTP 502 when the app does not answer.</td></tr>
-  <tr><td><code>Proxy.Handler() http.Handler</code></td><td>The proxy. Streams responses (<code>FlushInterval = -1</code>) and passes WebSocket upgrades.</td></tr>
+  <tr><td><code>Proxy.Handler() http.Handler</code></td><td>The proxy. Streams responses (<code>FlushInterval = -1</code>), passes WebSocket upgrades, handles <a href="#sec-headers">client headers</a> and <a href="#sec-cookies">cookies</a>.</td></tr>
   <tr><td><code>Script{Name, Code}</code></td><td>A JavaScript file served by the proxy.</td></tr>
   <tr><td><code>ThemeScript(storage map[string]string) string</code></td><td>The theme script, with optional localStorage defaults.</td></tr>
   <tr><td><code>ReadSettings(path) Settings</code></td><td>Parses the settings file. Missing file: zero value.</td></tr>
@@ -350,12 +418,13 @@ gateway.Serve(ctx, mux, *socket, *settings)</code></pre>
 <p>qui keeps its theme mode in localStorage and defaults to dark, so the theme needs a default:</p>
 <pre><code>gateway-$(arch) -socket "$TRIM_APPDEST/app.sock" -settings "$TRIM_PKGVAR/settings" \
   -target 127.0.0.1:47476 -prefix /app/qui \
-  -theme -theme-storage theme=system \
+  -csp enforce -theme -theme-storage theme=system \
   -unavailable "qui is starting, try again in a few seconds."</code></pre>
 <h3>Sonarr</h3>
-<p>Sonarr's default theme is <em>Auto</em>, which uses <code>matchMedia</code>; live updates use WebSockets (SignalR):</p>
+<p>Sonarr's default theme is <em>Auto</em>, which uses <code>matchMedia</code>; live updates use WebSockets (SignalR); its series search runs in a worker created from a <code>blob:</code> URL:</p>
 <pre><code>gateway -socket "$TRIM_APPDEST/app.sock" -settings "$TRIM_PKGVAR/settings" \
   -target 127.0.0.1:48989 -prefix /app/sonarr \
+  -csp enforce -csp-extra "worker-src 'self' blob:" \
   -theme -unavailable "Sonarr is starting, try again in a few seconds."</code></pre>
 <h3>OpenSpeedTest</h3>
 <p>Own Go server (static files, download and upload tests) wrapped in <code>gateway.Serve</code>. Its theme script is specific to OpenSpeedTest's dark mode stylesheet, so it is part of its server, not of the gateway.</p>
@@ -368,6 +437,7 @@ gateway.Serve(ctx, mux, *socket, *settings)</code></pre>
   <tr><td>"The app is starting"</td><td>App not listening on <code>-target</code> yet. <code>ss -ltn | grep &lt;port&gt;</code>, app log.</td></tr>
   <tr><td>Port not reachable from the LAN</td><td><code>port_access=true</code> in the settings file; <code>ss -ltn</code> should show <code>*:&lt;port&gt;</code>, not <code>127.0.0.1:&lt;port&gt;</code>; "cannot listen" in <code>gateway.log</code> means the port is taken.</td></tr>
   <tr><td>Theme does not follow FygoOS</td><td>App theme on auto/system; page fetched through the gateway (script tag after <code>&lt;head&gt;</code>); app uses <code>matchMedia</code>, otherwise use <code>-inject</code>.</td></tr>
+  <tr><td>Part of the app broken with <code>-csp enforce</code></td><td><code>csp enforce:</code> lines in <code>gateway.log</code> or the browser console name the blocked directive; allow what is needed with <code>-csp-extra</code>, or use <code>-csp report</code>.</td></tr>
   <tr><td>Live updates stall</td><td>Through a reverse proxy in front of the external port: disable buffering (nginx: <code>proxy_buffering off</code>) and pass WebSocket upgrades.</td></tr>
 </table>
 <p>Test without FygoOS:</p>
