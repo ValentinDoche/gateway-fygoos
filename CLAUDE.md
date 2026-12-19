@@ -9,6 +9,7 @@ Go module `github.com/ValentinDoche/gateway-fygoos`, shared by the FygoOS app pa
 - `proxy.go`: `Proxy`: reverse proxy, adds or strips the prefix, serves `Scripts` at `<prefix>/__fygoos/<name>` and injects them after `<head>`, `ModifyResponse` hook. `FlushInterval=-1` (SSE), WebSockets via httputil.
 - `theme.go`: `ThemeScript`: replaces `matchMedia("(prefers-color-scheme: dark)")` with one driven by FygoOS's `<body theme-mode="dark">` (same origin through the gateway), MutationObserver for live changes, optional localStorage defaults.
 - `cmd/gateway`: the binary packages ship, configured by flags.
+- `docs/index.html`: full user documentation (flags, scripts, hooks, API). Update it with any change to flags or the API.
 
 ## Rules
 

@@ -4,6 +4,8 @@ Connects a web app to the FygoOS (fnOS) desktop, for native App Center packages.
 
 FygoOS opens app windows through its gateway, which talks to a Unix socket in the package. Most apps only listen on TCP. The gateway listens on that socket and forwards to the app. It also opens the app's port from the package settings: on `127.0.0.1` only, so other apps on the NAS can use it, or on all addresses when external access is on. Changes apply within 5 seconds.
 
+Full documentation (adding a script, hooks, library reference): [docs/index.html](https://htmlpreview.github.io/?https://github.com/ValentinDoche/gateway-fygoos/blob/main/docs/index.html), also readable on GitHub Pages if enabled for `docs/`.
+
 Used by [qui-fygoos](https://github.com/ValentinDoche/qui-fygoos), [sonarr-fygoos](https://github.com/ValentinDoche/sonarr-fygoos) and [openspeedtest-fygoos](https://github.com/ValentinDoche/openspeedtest-fygoos).
 
 ## Command

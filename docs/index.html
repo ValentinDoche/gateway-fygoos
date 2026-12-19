@@ -1,0 +1,386 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>gateway-fygoos documentation</title>
+<style>
+  :root {
+    --bg: #ffffff; --fg: #1f2328; --muted: #59636e; --line: #d1d9e0;
+    --code-bg: #f6f8fa; --accent: #2f6fdd; --note: #eef4ff; --warn: #fff8e6;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0f1115; --fg: #e6e8eb; --muted: #9aa4ae; --line: #2b3138;
+      --code-bg: #171a1f; --accent: #6ea2ff; --note: #14203a; --warn: #2b2412;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--fg);
+    font: 16px/1.6 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  .layout { display: grid; grid-template-columns: 240px minmax(0, 1fr); max-width: 1180px; margin: 0 auto; }
+  nav {
+    position: sticky; top: 0; align-self: start; height: 100vh; overflow-y: auto;
+    padding: 32px 20px; border-right: 1px solid var(--line); font-size: 14px;
+  }
+  nav .brand { font-weight: 700; font-size: 16px; margin-bottom: 16px; display: block; color: var(--fg); text-decoration: none; }
+  nav a { display: block; color: var(--muted); text-decoration: none; padding: 3px 0; }
+  nav a:hover { color: var(--accent); }
+  nav .sub { padding-left: 12px; }
+  main { padding: 32px 48px 96px; min-width: 0; }
+  h1 { font-size: 32px; margin: 0 0 8px; }
+  h2 { font-size: 24px; margin: 48px 0 12px; padding-top: 8px; border-top: 1px solid var(--line); }
+  h3 { font-size: 18px; margin: 28px 0 8px; }
+  p, li { max-width: 72ch; }
+  .lead { color: var(--muted); font-size: 18px; margin-top: 0; }
+  a { color: var(--accent); }
+  code { font: 14px/1.5 ui-monospace, SFMono-Regular, Consolas, monospace; background: var(--code-bg); padding: 1px 5px; border-radius: 4px; }
+  pre { background: var(--code-bg); border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px; overflow-x: auto; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; margin: 12px 0; font-size: 15px; }
+  th, td { text-align: left; vertical-align: top; padding: 8px 10px; border-bottom: 1px solid var(--line); }
+  th { font-weight: 600; }
+  td code { white-space: nowrap; }
+  .box { border-radius: 8px; padding: 12px 16px; margin: 16px 0; max-width: 80ch; }
+  .note { background: var(--note); }
+  .warn { background: var(--warn); }
+  .diagram { font: 14px/1.4 ui-monospace, Consolas, monospace; white-space: pre; }
+  @media (max-width: 820px) {
+    .layout { grid-template-columns: 1fr; }
+    nav { position: static; height: auto; border-right: 0; border-bottom: 1px solid var(--line); }
+    main { padding: 24px 20px 64px; }
+  }
+</style>
+</head>
+<body>
+<div class="layout">
+<nav>
+  <a class="brand" href="#top">gateway-fygoos</a>
+  <a href="#overview">Overview</a>
+  <a href="#how">How it works</a>
+  <a href="#quickstart">Add it to a package</a>
+  <a href="#settings">Settings file</a>
+  <a href="#flags">Command flags</a>
+  <a href="#prefix">Base URL and prefix</a>
+  <a href="#theme">Theme</a>
+  <a href="#scripts">Adding a script</a>
+  <a class="sub" href="#scripts-flag">With -inject</a>
+  <a class="sub" href="#scripts-lib">With the library</a>
+  <a href="#hooks">Hooks</a>
+  <a class="sub" href="#hook-response">Responses</a>
+  <a class="sub" href="#hook-request">Requests</a>
+  <a class="sub" href="#hook-routes">Extra routes</a>
+  <a class="sub" href="#hook-server">Own server</a>
+  <a href="#api">Library reference</a>
+  <a href="#examples">Examples</a>
+  <a href="#troubleshooting">Troubleshooting</a>
+  <a href="#release">Versions</a>
+</nav>
+
+<main id="top">
+<h1>gateway-fygoos</h1>
+<p class="lead">Connects a web app to the FygoOS (fnOS) desktop, for native App Center packages.</p>
+
+<h2 id="overview">Overview</h2>
+<p>FygoOS opens an app's desktop window through its own gateway, which talks to a Unix socket inside the package. That keeps the window on the FygoOS origin: no port to open, it works over HTTPS, and the FygoOS login protects it. Most apps only listen on TCP, so something has to sit in between.</p>
+<p>gateway-fygoos is that piece. It ships two ways:</p>
+<ul>
+  <li><strong>The <code>gateway</code> command</strong> (<code>cmd/gateway</code>): a reverse proxy configured by flags. Enough for most apps (qui, Sonarr).</li>
+  <li><strong>The Go library</strong> (<code>github.com/ValentinDoche/gateway-fygoos</code>): the same parts as functions, for apps that need custom code (OpenSpeedTest uses only the listener around its own server).</li>
+</ul>
+<p>Every package gets the same behaviour:</p>
+<ul>
+  <li>the desktop window through the FygoOS gateway;</li>
+  <li>the app's port, always open on <code>127.0.0.1</code> so other apps on the NAS can use its API;</li>
+  <li>with <strong>External access</strong> on, the same port on all addresses, for other devices or a reverse proxy;</li>
+  <li>settings re-read every 5 seconds, so changes apply without a restart.</li>
+</ul>
+
+<h2 id="how">How it works</h2>
+<pre class="diagram">FygoOS window ──▶ FygoOS gateway ──▶ $TRIM_APPDEST/app.sock ─┐
+                                                              ├─▶ gateway ──▶ app on 127.0.0.1:&lt;internal port&gt;
+other NAS apps ─▶ 127.0.0.1:&lt;port&gt; ──────────────────────────┤
+other devices ──▶ &lt;NAS IP&gt;:&lt;port&gt; (External access on) ──────┘</pre>
+<p>The app itself only listens on localhost, on a fixed internal port (qui: 47476, Sonarr: 48989). Users never see that port. The port they choose in the settings belongs to the gateway.</p>
+<p>The gateway also serves its own scripts under <code>&lt;prefix&gt;/__fygoos/</code> and adds them at the top of every HTML page. That is how the theme script and app-specific scripts get in.</p>
+
+<h2 id="quickstart">Add it to a package</h2>
+<h3>1. Pin a version</h3>
+<p>In the package repository, pin the command as a Go tool (Go 1.24+). <code>go mod tidy</code> keeps tool dependencies.</p>
+<pre><code>cd src
+go mod init myapp-fygoos   # if src/go.mod does not exist yet
+go get -tool github.com/ValentinDoche/gateway-fygoos/cmd/gateway@v1.0.0</code></pre>
+<p><code>src/go.mod</code> then contains:</p>
+<pre><code>tool github.com/ValentinDoche/gateway-fygoos/cmd/gateway
+
+require github.com/ValentinDoche/gateway-fygoos v1.0.0 // indirect</code></pre>
+
+<h3>2. Build it in build.sh</h3>
+<pre><code>for arch in arm64 amd64; do
+  (cd src &amp;&amp; CGO_ENABLED=0 GOOS=linux GOARCH=$arch \
+    go build -trimpath -ldflags="-s -w" -o "../package/app/bin/gateway-$arch" \
+    github.com/ValentinDoche/gateway-fygoos/cmd/gateway)
+done</code></pre>
+
+<h3>3. Start it in cmd/main</h3>
+<pre><code>nohup "${TRIM_APPDEST}/bin/gateway-$(arch)" \
+  -socket "${TRIM_APPDEST}/app.sock" \
+  -settings "${TRIM_PKGVAR}/settings" \
+  -target 127.0.0.1:48989 \
+  -prefix /app/myapp \
+  -theme \
+  >> "${TRIM_PKGVAR}/gateway.log" 2>&amp;1 &amp;
+echo $! > "${TRIM_PKGVAR}/gateway.pid"</code></pre>
+<p>Start the app first, then the gateway. Stop them in reverse order. The gateway removes its socket on <code>SIGTERM</code>.</p>
+
+<h3>4. Point the desktop entry at the socket</h3>
+<p>In <code>app/ui/config</code> (the package scripts rewrite it for the new-tab mode, see <a href="#settings">Settings file</a>):</p>
+<pre><code>{
+  ".url": {
+    "myapp.main": {
+      "title": "My App",
+      "icon": "images/icon_{0}.png",
+      "type": "iframe",
+      "protocol": "",
+      "gatewayPrefix": "/app/myapp",
+      "gatewaySocket": "app.sock",
+      "url": "/app/myapp/",
+      "allUsers": false,
+      "control": { "accessPerm": "readonly" }
+    }
+  }
+}</code></pre>
+<p><code>gatewayPrefix</code> must equal <code>-prefix</code>, and <code>gatewaySocket</code> is relative to <code>TRIM_APPDEST</code>.</p>
+
+<h2 id="settings">Settings file</h2>
+<p>The package scripts write <code>$TRIM_PKGVAR/settings</code> from the install and settings forms (<code>install_callback</code>, <code>config_callback</code>). The gateway reads it every 5 seconds.</p>
+<pre><code>port_access=false
+port=8989
+open_mode=window</code></pre>
+<table>
+  <tr><th>Key</th><th>Values</th><th>Used by</th></tr>
+  <tr><td><code>port</code></td><td>1024 to 65535</td><td>Gateway. Invalid or missing: no TCP port, the socket still works.</td></tr>
+  <tr><td><code>port_access</code></td><td><code>true</code> / <code>false</code></td><td>Gateway. <code>false</code>: listen on <code>127.0.0.1:&lt;port&gt;</code>. <code>true</code>: listen on <code>:&lt;port&gt;</code>.</td></tr>
+  <tr><td><code>open_mode</code></td><td><code>window</code> / <code>tab</code></td><td>Package scripts only. With External access on and <code>tab</code>, they rewrite the desktop entry to <code>"type": "url", "protocol": "http", "port": "&lt;port&gt;"</code>.</td></tr>
+</table>
+<p>When the port changes, the gateway closes the old one (waiting up to 5 s for open requests) and opens the new one. If the port is taken, it logs the error and retries every 5 seconds. The package scripts should check the port before saving (see <code>write_settings</code> in qui-fygoos).</p>
+
+<h2 id="flags">Command flags</h2>
+<table>
+  <tr><th>Flag</th><th>Default</th><th>Use</th></tr>
+  <tr><td><code>-socket</code></td><td><code>app.sock</code></td><td>Unix socket for the FygoOS gateway. Use <code>$TRIM_APPDEST/app.sock</code>.</td></tr>
+  <tr><td><code>-settings</code></td><td><code>settings</code></td><td>Settings file. Use <code>$TRIM_PKGVAR/settings</code>.</td></tr>
+  <tr><td><code>-target</code></td><td>required</td><td>Where the app listens, e.g. <code>127.0.0.1:48989</code>.</td></tr>
+  <tr><td><code>-prefix</code></td><td>required</td><td>Gateway prefix, e.g. <code>/app/sonarr</code>. See <a href="#prefix">Base URL and prefix</a>.</td></tr>
+  <tr><td><code>-strip-prefix</code></td><td>off</td><td>Forward paths without the prefix, for apps without a base URL setting.</td></tr>
+  <tr><td><code>-theme</code></td><td>off</td><td>Add the <a href="#theme">theme script</a>.</td></tr>
+  <tr><td><code>-theme-storage key=value</code></td><td>none</td><td>With <code>-theme</code>: set a localStorage key on first load if it is not set. Repeatable.</td></tr>
+  <tr><td><code>-inject file.js</code></td><td>none</td><td>Add an app-specific script to every page. Repeatable. See <a href="#scripts">Adding a script</a>.</td></tr>
+  <tr><td><code>-unavailable</code></td><td>generic text</td><td>Message (HTTP 502) shown while the app is not answering, e.g. during startup.</td></tr>
+</table>
+
+<h2 id="prefix">Base URL and prefix</h2>
+<p>The FygoOS gateway serves the window at <code>/app/&lt;app&gt;/</code> on the FygoOS origin. The app's links must include that path, or the browser asks FygoOS for <code>/api/...</code> instead of <code>/app/&lt;app&gt;/api/...</code>.</p>
+<h3>App with a base URL setting (recommended)</h3>
+<p>Run the app with its base URL set to the prefix (qui: <code>QUI__BASE_URL=/app/qui/</code>, Sonarr: <code>SONARR__SERVER__URLBASE=/app/sonarr</code>). The gateway forwards paths unchanged. Requests that arrive without the prefix, for example <code>http://&lt;NAS IP&gt;:&lt;port&gt;/</code> on the external port, get it added, so both URLs work.</p>
+<h3>App without a base URL setting</h3>
+<p>Use <code>-strip-prefix</code>: the gateway removes the prefix before forwarding. This works only if the app uses relative links (<code>href="assets/app.js"</code>, not <code>href="/assets/app.js"</code>). Absolute links need rewriting with a <a href="#hook-response">response hook</a>.</p>
+
+<h2 id="theme">Theme</h2>
+<p>FygoOS sets <code>theme-mode="dark"</code> on its <code>&lt;body&gt;</code> in dark mode. Through the gateway, the app window has the same origin as FygoOS, so a script inside it can read <code>window.parent.document.body</code>.</p>
+<p>With <code>-theme</code>, the gateway adds a script that replaces <code>window.matchMedia("(prefers-color-scheme: dark)")</code> with an object driven by that attribute, and fires its <code>change</code> listeners when FygoOS switches theme. Apps whose theme is set to <em>auto</em> or <em>system</em> then follow FygoOS live, without any change to the app.</p>
+<ul>
+  <li>Outside FygoOS (external port, new tab), the script does nothing: the browser's own setting applies.</li>
+  <li>Apps that store the theme mode in localStorage and default to light or dark need a default: <code>-theme-storage theme=system</code> (qui). The key is only set when it is missing, so a user's choice is kept.</li>
+  <li>Apps that pick their theme with CSS media queries only (no <code>matchMedia</code> call) are not affected. Use an <a href="#scripts">injected script</a> that sets the app's own class or setting instead.</li>
+</ul>
+
+<h2 id="scripts">Adding a script</h2>
+<p>Scripts are served by the gateway at <code>&lt;prefix&gt;/__fygoos/&lt;name&gt;</code> and added right after <code>&lt;head&gt;</code> in every HTML response, in order (the theme script first). They load before the app's own code, so they can patch browser APIs or set defaults the app reads at startup.</p>
+<div class="box note">Scripts are added to HTML responses only (<code>Content-Type: text/html</code>). For page requests, the gateway drops <code>Accept-Encoding</code> so the app answers uncompressed; a page that still comes back compressed is passed through unchanged.</div>
+
+<h3 id="scripts-flag">With -inject</h3>
+<p>Ship the script in the package and pass it to the gateway:</p>
+<pre><code>package/app/scripts/fygoos.js</code></pre>
+<pre><code>nohup "${TRIM_APPDEST}/bin/gateway-$(arch)" ... \
+  -inject "${TRIM_APPDEST}/scripts/fygoos.js"</code></pre>
+<p>It is served as <code>/app/myapp/__fygoos/fygoos.js</code> (file name kept). Repeat <code>-inject</code> for several files; they load in the given order.</p>
+<p>Example: follow the FygoOS theme in an app that uses a <code>dark</code> class on <code>&lt;html&gt;</code> instead of <code>matchMedia</code>:</p>
+<pre><code>(function () {
+  var body;
+  try { if (window.parent !== window) body = window.parent.document.body; } catch (e) {}
+  if (!body) return; // not in a FygoOS window
+  function apply() {
+    document.documentElement.classList.toggle("dark", body.getAttribute("theme-mode") === "dark");
+  }
+  document.addEventListener("DOMContentLoaded", apply);
+  new MutationObserver(apply).observe(body, { attributes: true, attributeFilter: ["theme-mode"] });
+})();</code></pre>
+<p>Other uses: hide a "check for updates" button, set a default language from <code>navigator.language</code>, fix a link that escapes the window.</p>
+
+<h3 id="scripts-lib">With the library</h3>
+<p>In a custom main, scripts are values:</p>
+<pre><code>p := gateway.Proxy{
+	Target: "127.0.0.1:48989",
+	Prefix: "/app/myapp",
+	Scripts: []gateway.Script{
+		{Name: "theme.js", Code: gateway.ThemeScript(nil)},
+		{Name: "myapp.js", Code: myappJS}, // e.g. from //go:embed myapp.js
+	},
+}</code></pre>
+
+<h2 id="hooks">Hooks</h2>
+<p>When flags are not enough, write a small main in the package's <code>src/</code> that imports the library. The building blocks compose like any <code>net/http</code> code:</p>
+<pre><code>gateway.Serve(ctx, handler, socket, settings)   // listening
+gateway.Proxy{...}.Handler()                    // the proxy
+gateway.ThemeScript(storage)                    // the theme script</code></pre>
+<p>Start from this main, then add the hooks below:</p>
+<pre><code>package main
+
+import (
+	"context"
+	"flag"
+	"log"
+
+	gateway "github.com/ValentinDoche/gateway-fygoos"
+)
+
+func main() {
+	socket := flag.String("socket", "app.sock", "")
+	settings := flag.String("settings", "settings", "")
+	flag.Parse()
+
+	p := gateway.Proxy{
+		Target:  "127.0.0.1:48989",
+		Prefix:  "/app/myapp",
+		Scripts: []gateway.Script{{Name: "theme.js", Code: gateway.ThemeScript(nil)}},
+	}
+	if err := gateway.Serve(context.Background(), p.Handler(), *socket, *settings); err != nil {
+		log.Fatal(err)
+	}
+}</code></pre>
+<p>Then require the library instead of the tool, and build your own main:</p>
+<pre><code>cd src
+go get github.com/ValentinDoche/gateway-fygoos@v1.0.0
+# build.sh: go build ... -o ../package/app/bin/gateway-$arch .</code></pre>
+
+<h3 id="hook-response">Hook responses: ModifyResponse</h3>
+<p><code>Proxy.ModifyResponse</code> runs on every response from the app, after script injection. Change headers, status or body. Return an error to answer 502.</p>
+<pre><code>p.ModifyResponse = func(resp *http.Response) error {
+	// Let FygoOS frame the app even if it sends X-Frame-Options.
+	resp.Header.Del("X-Frame-Options")
+
+	// Rewrite absolute links for an app without a base URL (-strip-prefix).
+	if strings.HasPrefix(resp.Header.Get("Content-Type"), "text/html") &amp;&amp;
+		resp.Header.Get("Content-Encoding") == "" {
+		b, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if err != nil {
+			return err
+		}
+		b = bytes.ReplaceAll(b, []byte(`src="/`), []byte(`src="/app/myapp/`))
+		b = bytes.ReplaceAll(b, []byte(`href="/`), []byte(`href="/app/myapp/`))
+		resp.Body = io.NopCloser(bytes.NewReader(b))
+		resp.ContentLength = int64(len(b))
+		resp.Header.Set("Content-Length", strconv.Itoa(len(b)))
+	}
+	return nil
+}</code></pre>
+<div class="box warn">After reading and replacing the body, always update <code>ContentLength</code> and the <code>Content-Length</code> header. Don't buffer streamed responses (<code>text/event-stream</code>) or large downloads: check the content type first.</div>
+
+<h3 id="hook-request">Hook requests: wrap the handler</h3>
+<p>To change requests before they reach the app, wrap <code>p.Handler()</code>:</p>
+<pre><code>proxy := p.Handler()
+h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	// The app checks Host: send the address it expects.
+	r.Host = "127.0.0.1:48989"
+
+	// Block a page in the FygoOS build.
+	if strings.HasSuffix(r.URL.Path, "/system/updates") {
+		http.Error(w, "Updates come with the package.", http.StatusForbidden)
+		return
+	}
+	proxy.ServeHTTP(w, r)
+})
+gateway.Serve(ctx, h, *socket, *settings)</code></pre>
+<p>Paths may arrive with or without the prefix: the socket gets <code>/app/myapp/...</code>, the external port may get <code>/...</code>. Match on suffixes, or normalise first.</p>
+
+<h3 id="hook-routes">Extra routes</h3>
+<p>Serve your own endpoints next to the proxy with a <code>ServeMux</code>. More specific patterns win:</p>
+<pre><code>mux := http.NewServeMux()
+mux.Handle("/", p.Handler())
+mux.HandleFunc("/app/myapp/__fygoos/health", func(w http.ResponseWriter, r *http.Request) {
+	io.WriteString(w, "ok")
+})
+gateway.Serve(ctx, mux, *socket, *settings)</code></pre>
+<p>Keep extra routes under <code>&lt;prefix&gt;/__fygoos/</code> so they never clash with the app's own paths.</p>
+
+<h3 id="hook-server">Own server: Serve only</h3>
+<p>An app written for the package (no upstream server) uses <code>Serve</code> alone and gets the socket, the localhost port and External access for free. This is how OpenSpeedTest works:</p>
+<pre><code>func main() {
+	flag.Parse()
+	if err := gateway.Serve(context.Background(), handler(), *sockPath, *settings); err != nil {
+		log.Fatal(err)
+	}
+}</code></pre>
+<p>The handler must accept paths with and without the prefix.</p>
+
+<h2 id="api">Library reference</h2>
+<table>
+  <tr><th>Name</th><th>Description</th></tr>
+  <tr><td><code>Serve(ctx, h, socket, settings) error</code></td><td>Serves <code>h</code> on the Unix socket (mode 0666) and on the port from the settings file, re-read every 5 s. Returns on <code>SIGTERM</code>, <code>SIGINT</code> or when <code>ctx</code> is done, and removes the socket.</td></tr>
+  <tr><td><code>Proxy</code></td><td>Reverse proxy configuration (fields below).</td></tr>
+  <tr><td><code>Proxy.Target</code></td><td>App address, <code>host:port</code>.</td></tr>
+  <tr><td><code>Proxy.Prefix</code></td><td>Gateway prefix. Added to requests that lack it, unless <code>StripPrefix</code>.</td></tr>
+  <tr><td><code>Proxy.StripPrefix</code></td><td>Forward paths without the prefix.</td></tr>
+  <tr><td><code>Proxy.Scripts</code></td><td><code>[]Script</code>, served at <code>&lt;prefix&gt;/__fygoos/&lt;Name&gt;</code> and added after <code>&lt;head&gt;</code>, in order.</td></tr>
+  <tr><td><code>Proxy.ModifyResponse</code></td><td><code>func(*http.Response) error</code>, runs after script injection.</td></tr>
+  <tr><td><code>Proxy.Unavailable</code></td><td>Message for HTTP 502 when the app does not answer.</td></tr>
+  <tr><td><code>Proxy.Handler() http.Handler</code></td><td>The proxy. Streams responses (<code>FlushInterval = -1</code>) and passes WebSocket upgrades.</td></tr>
+  <tr><td><code>Script{Name, Code}</code></td><td>A JavaScript file served by the proxy.</td></tr>
+  <tr><td><code>ThemeScript(storage map[string]string) string</code></td><td>The theme script, with optional localStorage defaults.</td></tr>
+  <tr><td><code>ReadSettings(path) Settings</code></td><td>Parses the settings file. Missing file: zero value.</td></tr>
+  <tr><td><code>Settings{Port, External}.Addr() string</code></td><td><code>127.0.0.1:&lt;port&gt;</code>, <code>:&lt;port&gt;</code> with External access, or empty if the port is invalid.</td></tr>
+</table>
+
+<h2 id="examples">Examples</h2>
+<h3>qui</h3>
+<p>qui keeps its theme mode in localStorage and defaults to dark, so the theme needs a default:</p>
+<pre><code>gateway-$(arch) -socket "$TRIM_APPDEST/app.sock" -settings "$TRIM_PKGVAR/settings" \
+  -target 127.0.0.1:47476 -prefix /app/qui \
+  -theme -theme-storage theme=system \
+  -unavailable "qui is starting, try again in a few seconds."</code></pre>
+<h3>Sonarr</h3>
+<p>Sonarr's default theme is <em>Auto</em>, which uses <code>matchMedia</code>; live updates use WebSockets (SignalR):</p>
+<pre><code>gateway -socket "$TRIM_APPDEST/app.sock" -settings "$TRIM_PKGVAR/settings" \
+  -target 127.0.0.1:48989 -prefix /app/sonarr \
+  -theme -unavailable "Sonarr is starting, try again in a few seconds."</code></pre>
+<h3>OpenSpeedTest</h3>
+<p>Own Go server (static files, download and upload tests) wrapped in <code>gateway.Serve</code>. Its theme script is specific to OpenSpeedTest's dark mode stylesheet, so it is part of its server, not of the gateway.</p>
+
+<h2 id="troubleshooting">Troubleshooting</h2>
+<table>
+  <tr><th>Symptom</th><th>Check</th></tr>
+  <tr><td>Window is blank or shows FygoOS's 404</td><td><code>gatewayPrefix</code> = <code>-prefix</code>; socket exists (<code>ls -l $TRIM_APPDEST/app.sock</code>); <code>gateway.log</code> in <code>$TRIM_PKGVAR</code>.</td></tr>
+  <tr><td>Page loads, assets 404</td><td>App base URL not set to the prefix. Set it, or use <code>-strip-prefix</code> with relative links.</td></tr>
+  <tr><td>"The app is starting"</td><td>App not listening on <code>-target</code> yet. <code>ss -ltn | grep &lt;port&gt;</code>, app log.</td></tr>
+  <tr><td>Port not reachable from the LAN</td><td><code>port_access=true</code> in the settings file; <code>ss -ltn</code> should show <code>*:&lt;port&gt;</code>, not <code>127.0.0.1:&lt;port&gt;</code>; "cannot listen" in <code>gateway.log</code> means the port is taken.</td></tr>
+  <tr><td>Theme does not follow FygoOS</td><td>App theme on auto/system; page fetched through the gateway (script tag after <code>&lt;head&gt;</code>); app uses <code>matchMedia</code>, otherwise use <code>-inject</code>.</td></tr>
+  <tr><td>Live updates stall</td><td>Through a reverse proxy in front of the external port: disable buffering (nginx: <code>proxy_buffering off</code>) and pass WebSocket upgrades.</td></tr>
+</table>
+<p>Test without FygoOS:</p>
+<pre><code>curl -s --unix-socket "$TRIM_APPDEST/app.sock" -H 'Accept: text/html' http://x/app/myapp/ | head
+curl -s http://127.0.0.1:&lt;port&gt;/app/myapp/__fygoos/theme.js | head</code></pre>
+
+<h2 id="release">Versions</h2>
+<p>Releases are Git tags (<code>vX.Y.Z</code>). Packages pin one in <code>src/go.mod</code>; update with:</p>
+<pre><code>cd src
+go get -tool github.com/ValentinDoche/gateway-fygoos/cmd/gateway@vX.Y.Z   # command users
+go get github.com/ValentinDoche/gateway-fygoos@vX.Y.Z                    # library users</code></pre>
+<p>Flags stay backward compatible within a major version. Run <code>go test ./...</code> before tagging.</p>
+</main>
+</div>
+</body>
+</html>
