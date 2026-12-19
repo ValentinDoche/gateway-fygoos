@@ -37,19 +37,21 @@ For apps with special needs, import `github.com/ValentinDoche/gateway-fygoos`:
 
 ## Use in a package
 
-In the package's `src/go.mod`:
+Pin it as a Go tool in the package's `src/go.mod` (Go 1.24+), so `go mod tidy` keeps it:
 
-```
-require github.com/ValentinDoche/gateway-fygoos v1.0.0
+```bash
+cd src && go get -tool github.com/ValentinDoche/gateway-fygoos/cmd/gateway@v1.0.0
 ```
 
-and in `build.sh`:
+and build it in `build.sh`:
 
 ```bash
 (cd src && CGO_ENABLED=0 GOOS=linux GOARCH=arm64 \
   go build -trimpath -ldflags="-s -w" -o ../package/app/bin/gateway-arm64 \
   github.com/ValentinDoche/gateway-fygoos/cmd/gateway)
 ```
+
+A package with its own server imports the library instead (`go get github.com/ValentinDoche/gateway-fygoos@v1.0.0`).
 
 ## Develop
 
