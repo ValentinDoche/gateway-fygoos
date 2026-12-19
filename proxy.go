@@ -3,6 +3,7 @@ package gateway
 import (
 	"bytes"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
@@ -30,7 +31,8 @@ type Proxy struct {
 
 	Scripts []Script
 
-	// ModifyResponse runs after the script injection. Hook for app specifics.
+	// ModifyResponse runs after the gateway's own changes (scripts,
+	// cookies). Hook for app specifics.
 	ModifyResponse func(*http.Response) error
 
 	// Unavailable is the message shown while the app is not answering.
@@ -39,6 +41,14 @@ type Proxy struct {
 
 // Handler returns the proxy handler. It streams responses (SSE) and passes
 // WebSocket upgrades.
+//
+// Client address headers (Forwarded, X-Forwarded-*, X-Real-IP,
+// True-Client-IP) are never passed on as the client sent them. On the TCP
+// port, X-Forwarded-For and X-Real-IP are set to the peer address,
+// X-Forwarded-Proto to http, and X-Trim-* headers (FygoOS identity) are
+// removed. On the socket, X-Trim-*, X-Forwarded-For and X-Real-IP from the
+// FygoOS gateway are kept, and cookies the app sets for "/" are limited to
+// the prefix. The Host header is passed as the client sent it.
 func (p Proxy) Handler() http.Handler {
 	base := strings.TrimSuffix(p.Prefix, "/")
 	scripts := map[string]string{}
@@ -52,22 +62,39 @@ func (p Proxy) Handler() http.Handler {
 	if msg == "" {
 		msg = "The app is starting, try again in a few seconds."
 	}
+	rewriteHTML := len(tags) > 0
 
-	rp := httputil.NewSingleHostReverseProxy(&url.URL{Scheme: "http", Host: p.Target})
-	rp.FlushInterval = -1
-	rp.ErrorHandler = func(w http.ResponseWriter, r *http.Request, err error) {
-		http.Error(w, msg, http.StatusBadGateway)
-	}
-	rp.ModifyResponse = func(resp *http.Response) error {
-		if len(tags) > 0 {
-			if err := injectTags(resp, tags); err != nil {
-				return err
+	target := &url.URL{Scheme: "http", Host: p.Target}
+	rp := &httputil.ReverseProxy{
+		Rewrite: func(pr *httputil.ProxyRequest) {
+			pr.SetURL(target)
+			pr.Out.Host = pr.In.Host
+			forwardHeaders(pr)
+		},
+		FlushInterval: -1,
+		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+			http.Error(w, msg, http.StatusBadGateway)
+		},
+		ModifyResponse: func(resp *http.Response) error {
+			if rewriteHTML && isHTML(resp) {
+				b, err := io.ReadAll(resp.Body)
+				resp.Body.Close()
+				if err != nil {
+					return err
+				}
+				b = injectTags(b, tags)
+				resp.Body = io.NopCloser(bytes.NewReader(b))
+				resp.ContentLength = int64(len(b))
+				resp.Header.Set("Content-Length", strconv.Itoa(len(b)))
 			}
-		}
-		if p.ModifyResponse != nil {
-			return p.ModifyResponse(resp)
-		}
-		return nil
+			if base != "" && FromSocket(resp.Request) {
+				scopeCookies(resp.Header, base)
+			}
+			if p.ModifyResponse != nil {
+				return p.ModifyResponse(resp)
+			}
+			return nil
+		},
 	}
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -88,30 +115,94 @@ func (p Proxy) Handler() http.Handler {
 			}
 		}
 		r.URL.Path, r.URL.RawPath = path, ""
-		// Get HTML uncompressed so the script tags can be added.
-		if len(tags) > 0 && strings.Contains(r.Header.Get("Accept"), "text/html") {
+		// Get HTML uncompressed so it can be changed.
+		if rewriteHTML && strings.Contains(r.Header.Get("Accept"), "text/html") {
 			r.Header.Del("Accept-Encoding")
 		}
 		rp.ServeHTTP(w, r)
 	})
 }
 
-// injectTags adds tags right after <head> in an uncompressed HTML response.
-func injectTags(resp *http.Response, tags []byte) error {
-	if !strings.HasPrefix(resp.Header.Get("Content-Type"), "text/html") || resp.Header.Get("Content-Encoding") != "" {
-		return nil
+// clientHeaders carry the client address; never trusted as sent.
+var clientHeaders = []string{"Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "X-Real-Ip", "True-Client-Ip"}
+
+func forwardHeaders(pr *httputil.ProxyRequest) {
+	h := pr.Out.Header
+	for _, k := range clientHeaders {
+		h.Del(k)
 	}
-	b, err := io.ReadAll(resp.Body)
-	resp.Body.Close()
-	if err != nil {
-		return err
+	if FromSocket(pr.In) {
+		// From the FygoOS gateway: keep what it set.
+		for _, k := range []string{"X-Forwarded-For", "X-Real-Ip"} {
+			if v, ok := pr.In.Header[k]; ok {
+				h[k] = v
+			}
+		}
+		return
 	}
-	if i := bytes.Index(bytes.ToLower(b), []byte("<head>")); i >= 0 {
+	for k := range h {
+		if strings.HasPrefix(strings.ToLower(k), "x-trim-") {
+			delete(h, k)
+		}
+	}
+	if ip, _, err := net.SplitHostPort(pr.In.RemoteAddr); err == nil {
+		h.Set("X-Forwarded-For", ip)
+		h.Set("X-Real-Ip", ip)
+	}
+	h.Set("X-Forwarded-Proto", "http")
+}
+
+// isHTML: an uncompressed HTML response with a body.
+func isHTML(resp *http.Response) bool {
+	return resp.Request.Method != http.MethodHead &&
+		strings.HasPrefix(resp.Header.Get("Content-Type"), "text/html") &&
+		resp.Header.Get("Content-Encoding") == ""
+}
+
+// injectTags adds tags right after <head>.
+func injectTags(b, tags []byte) []byte {
+	if i := bytes.Index(asciiLower(b), []byte("<head>")); i >= 0 {
 		i += len("<head>")
 		b = append(b[:i:i], append(tags, b[i:]...)...)
 	}
-	resp.Body = io.NopCloser(bytes.NewReader(b))
-	resp.ContentLength = int64(len(b))
-	resp.Header.Set("Content-Length", strconv.Itoa(len(b)))
-	return nil
+	return b
+}
+
+// asciiLower lowercases ASCII letters only, so indexes match the original.
+func asciiLower(b []byte) []byte {
+	l := make([]byte, len(b))
+	for i, c := range b {
+		if 'A' <= c && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		l[i] = c
+	}
+	return l
+}
+
+// scopeCookies limits cookies set for "/" (or without a path) to the prefix,
+// so they are not sent to FygoOS and other apps on the same origin.
+func scopeCookies(h http.Header, base string) {
+	cs := h["Set-Cookie"]
+	for i, c := range cs {
+		cs[i] = scopeCookie(c, base)
+	}
+}
+
+func scopeCookie(c, base string) string {
+	parts := strings.Split(c, ";")
+	found := false
+	for i := 1; i < len(parts); i++ {
+		k, v, _ := strings.Cut(parts[i], "=")
+		if strings.EqualFold(strings.TrimSpace(k), "path") {
+			found = true
+			if v = strings.TrimSpace(v); v == "" || v == "/" {
+				parts[i] = " Path=" + base
+			}
+		}
+	}
+	if !found {
+		parts = append(parts, " Path="+base)
+	}
+	return strings.Join(parts, ";")
 }
