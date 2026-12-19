@@ -27,17 +27,27 @@ func main() {
 		strip    = flag.Bool("strip-prefix", false, "forward paths without the prefix (app has no base URL setting)")
 		theme    = flag.Bool("theme", false, "make the app's auto theme follow FygoOS")
 		message  = flag.String("unavailable", "", "message shown while the app is not answering")
+		csp      = flag.String("csp", "off", "Content-Security-Policy: off, report or enforce")
+		cspExtra list
 		storage  list
 		inject   list
 	)
 	flag.Var(&storage, "theme-storage", "key=value: localStorage default set with -theme (repeatable)")
 	flag.Var(&inject, "inject", "JavaScript file loaded first in every page (repeatable)")
+	flag.Var(&cspExtra, "csp-extra", "directive added to the policy, e.g. \"script-src 'unsafe-eval'\" (repeatable)")
 	flag.Parse()
 	if *target == "" || *prefix == "" {
 		log.Fatal("-target and -prefix are required")
 	}
 
-	p := gateway.Proxy{Target: *target, Prefix: *prefix, StripPrefix: *strip, Unavailable: *message}
+	mode := gateway.CSPMode(*csp)
+	switch mode {
+	case gateway.CSPOff, gateway.CSPReport, gateway.CSPEnforce:
+	default:
+		log.Fatalf("-csp %q: want off, report or enforce", *csp)
+	}
+
+	p := gateway.Proxy{Target: *target, Prefix: *prefix, StripPrefix: *strip, Unavailable: *message, CSP: mode, CSPExtra: cspExtra}
 	if *theme {
 		kv := map[string]string{}
 		for _, s := range storage {

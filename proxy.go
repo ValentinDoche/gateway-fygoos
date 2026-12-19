@@ -31,7 +31,16 @@ type Proxy struct {
 
 	Scripts []Script
 
-	// ModifyResponse runs after the gateway's own changes (scripts,
+	// CSP adds a Content-Security-Policy to the app's responses: CSPReport
+	// (report only) or CSPEnforce. Empty or CSPOff: none. See [CSPMode].
+	CSP CSPMode
+
+	// CSPExtra adds sources or directives to the policy, e.g.
+	// "script-src 'unsafe-eval'" or "worker-src blob:". Sources of a directive
+	// that is already in the policy are added to it.
+	CSPExtra []string
+
+	// ModifyResponse runs after the gateway's own changes (scripts, policy,
 	// cookies). Hook for app specifics.
 	ModifyResponse func(*http.Response) error
 
@@ -62,7 +71,16 @@ func (p Proxy) Handler() http.Handler {
 	if msg == "" {
 		msg = "The app is starting, try again in a few seconds."
 	}
-	rewriteHTML := len(tags) > 0
+	reportPath := base + "/__fygoos/csp-report"
+	var csp *cspPolicy
+	switch p.CSP {
+	case "", CSPOff:
+	case CSPReport, CSPEnforce:
+		csp = newCSP(p.CSP, p.CSPExtra, reportPath)
+	default:
+		panic("gateway: unknown CSP mode " + strconv.Quote(string(p.CSP)))
+	}
+	rewriteHTML := len(tags) > 0 || csp != nil
 
 	target := &url.URL{Scheme: "http", Host: p.Target}
 	rp := &httputil.ReverseProxy{
@@ -76,16 +94,25 @@ func (p Proxy) Handler() http.Handler {
 			http.Error(w, msg, http.StatusBadGateway)
 		},
 		ModifyResponse: func(resp *http.Response) error {
+			var hashes []string
 			if rewriteHTML && isHTML(resp) {
 				b, err := io.ReadAll(resp.Body)
 				resp.Body.Close()
 				if err != nil {
 					return err
 				}
-				b = injectTags(b, tags)
+				if len(tags) > 0 {
+					b = injectTags(b, tags)
+				}
+				if csp != nil {
+					hashes = inlineScriptHashes(b)
+				}
 				resp.Body = io.NopCloser(bytes.NewReader(b))
 				resp.ContentLength = int64(len(b))
 				resp.Header.Set("Content-Length", strconv.Itoa(len(b)))
+			}
+			if csp != nil {
+				csp.apply(resp.Header, hashes)
 			}
 			if base != "" && FromSocket(resp.Request) {
 				scopeCookies(resp.Header, base)
@@ -106,6 +133,10 @@ func (p Proxy) Handler() http.Handler {
 			w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
 			w.Header().Set("Cache-Control", "no-cache")
 			io.WriteString(w, code)
+			return
+		}
+		if csp != nil && path == reportPath {
+			csp.report(w, r)
 			return
 		}
 		if p.StripPrefix {
