@@ -64,7 +64,7 @@ func TestForwardHeaders(t *testing.T) {
 	resp = do(h, onSocket(spoofed()))
 	want = map[string]string{
 		"Echo-X-Forwarded-For": "1.2.3.4", "Echo-X-Real-Ip": "1.2.3.4", "Echo-X-Trim-Uid": "1.2.3.4",
-		"Echo-X-Forwarded-Proto": "", "Echo-True-Client-Ip": "", "Echo-Forwarded": "", "Echo-X-Forwarded-Host": "",
+		"Echo-X-Forwarded-Proto": "1.2.3.4", "Echo-X-Forwarded-Host": "1.2.3.4", "Echo-True-Client-Ip": "", "Echo-Forwarded": "",
 	}
 	for k, v := range want {
 		if got := resp.Header.Get(k); got != v {
