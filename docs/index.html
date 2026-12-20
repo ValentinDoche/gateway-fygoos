@@ -203,7 +203,7 @@ open_mode=window</code></pre>
 <pre><code>Host: 192.168.1.2
 Referer: http://192.168.1.2:5666/app/myapp/
 Origin: http://192.168.1.2:5666          (POST, fetch)</code></pre>
-<p>Apps with a CSRF check that compares the <code>Origin</code> or <code>Referer</code> host and port with the <code>Host</code> (or <code>X-Forwarded-Host</code>) see <code>192.168.1.2:5666</code> ≠ <code>192.168.1.2</code> and refuse the request. The page itself usually loads (a frame navigation from FygoOS has no matching problem or no <code>Referer</code>), then every script, stylesheet, image and API call fails, typically with 401 or 403. qBittorrent does this.</p>
+<p>Apps with a CSRF check that compares the <code>Origin</code> or <code>Referer</code> host and port with the <code>Host</code> (or <code>X-Forwarded-Host</code>) see <code>192.168.1.2:5666</code> ≠ <code>192.168.1.2</code> and refuse the request. The page itself may load, then every script, stylesheet, image and API call fails, typically with 401 or 403. qBittorrent does this.</p>
 <p>With <code>-host-from-origin</code>, for each request that came in on the socket, the gateway:</p>
 <ol>
   <li>does nothing if FygoOS sent an <code>X-Forwarded-Host</code> (a future FygoOS that sends it is used as is) or if <code>Host</code> already has a port;</li>
