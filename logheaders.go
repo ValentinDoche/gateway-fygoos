@@ -10,7 +10,9 @@ import (
 
 // LogHeaders logs the method, path, listener and request headers of the first
 // n requests, for checking what the FygoOS gateway sends on the socket.
-// Cookie and Authorization values are not logged.
+// Credentials are not logged: Cookie, Authorization, Proxy-Authorization and
+// API key headers are hidden, query strings (e.g. ?apikey=) are left out of
+// the path and of Referer.
 func LogHeaders(h http.Handler, n int) http.Handler {
 	if n <= 0 {
 		return h
@@ -30,13 +32,35 @@ func LogHeaders(h http.Handler, n int) http.Handler {
 			var b strings.Builder
 			for _, k := range keys {
 				v := strings.Join(r.Header[k], ", ")
-				if k == "Cookie" || k == "Authorization" {
+				switch {
+				case secretHeader(k):
 					v = "(hidden)"
+				case k == "Referer" || k == "Origin":
+					v = noQuery(v)
 				}
 				b.WriteString("\n  " + k + ": " + v)
 			}
-			log.Printf("request %s %s from %s, Host: %s%s", r.Method, r.URL.RequestURI(), from, r.Host, b.String())
+			path := r.URL.EscapedPath()
+			if r.URL.RawQuery != "" {
+				path += "?(hidden)"
+			}
+			log.Printf("request %s %s from %s, Host: %s%s", r.Method, path, from, r.Host, b.String())
 		}
 		h.ServeHTTP(w, r)
 	})
+}
+
+func secretHeader(k string) bool {
+	l := strings.ToLower(k)
+	return l == "cookie" || l == "authorization" || l == "proxy-authorization" ||
+		strings.Contains(l, "api-key") || strings.Contains(l, "apikey") ||
+		strings.Contains(l, "token") || strings.Contains(l, "secret") || strings.Contains(l, "password")
+}
+
+// noQuery cuts the query string and fragment of a URL.
+func noQuery(v string) string {
+	if i := strings.IndexAny(v, "?#"); i >= 0 {
+		return v[:i] + "?(hidden)"
+	}
+	return v
 }
