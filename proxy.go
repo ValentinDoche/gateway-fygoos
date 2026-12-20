@@ -47,6 +47,17 @@ type Proxy struct {
 
 	// Unavailable is the message shown while the app is not answering.
 	Unavailable string
+
+	// HostFromOrigin fixes the Host of socket requests for apps that compare
+	// it with the browser's Origin or Referer (CSRF checks, e.g. qBittorrent).
+	// FygoOS passes the Host without the port its web UI uses (Host
+	// "192.168.1.2" for a page on "192.168.1.2:5666") and no X-Forwarded-Host.
+	// When FygoOS sent no X-Forwarded-Host, the Host has no port, and the
+	// Origin (or else the Referer) has the same host name with a port, Host
+	// and X-Forwarded-Host are set to the Origin's host:port. Other requests
+	// are unchanged: an Origin with another host name still fails the app's
+	// check. TCP requests are never changed.
+	HostFromOrigin bool
 }
 
 // Handler returns the proxy handler. It streams responses (SSE) and passes
@@ -89,6 +100,9 @@ func (p Proxy) Handler() http.Handler {
 			pr.SetURL(target)
 			pr.Out.Host = pr.In.Host
 			forwardHeaders(pr)
+			if p.HostFromOrigin && FromSocket(pr.In) {
+				hostFromOrigin(pr)
+			}
 		},
 		FlushInterval: -1,
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
@@ -186,6 +200,24 @@ func forwardHeaders(pr *httputil.ProxyRequest) {
 		h.Set("X-Real-Ip", ip)
 	}
 	h.Set("X-Forwarded-Proto", "http")
+}
+
+// hostFromOrigin: see [Proxy.HostFromOrigin].
+func hostFromOrigin(pr *httputil.ProxyRequest) {
+	if pr.In.Header.Get("X-Forwarded-Host") != "" || strings.Contains(pr.In.Host, ":") {
+		return
+	}
+	src := pr.In.Header.Get("Origin")
+	if src == "" || src == "null" {
+		src = pr.In.Header.Get("Referer")
+	}
+	u, err := url.Parse(src)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Port() == "" ||
+		!strings.EqualFold(u.Hostname(), pr.In.Host) {
+		return
+	}
+	pr.Out.Host = u.Host
+	pr.Out.Header.Set("X-Forwarded-Host", u.Host)
 }
 
 // isHTML: an HTML response with a body, uncompressed or gzipped.

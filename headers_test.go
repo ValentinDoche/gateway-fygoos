@@ -131,3 +131,50 @@ func TestGzipHTML(t *testing.T) {
 		t.Error("acceptsGzip")
 	}
 }
+
+func TestHostFromOrigin(t *testing.T) {
+	s := echo(t, "x")
+	target := strings.TrimPrefix(s.URL, "http://")
+	req := func(host string, hdr map[string]string) *http.Request {
+		r := httptest.NewRequest("GET", "http://x/app/x/css/a.css", nil)
+		r.Host = host
+		for k, v := range hdr {
+			r.Header.Set(k, v)
+		}
+		return r
+	}
+	cases := []struct {
+		name     string
+		on       bool
+		socket   bool
+		host     string
+		hdr      map[string]string
+		wantHost string
+		wantXFH  string
+	}{
+		{"referer port added", true, true, "192.168.1.2", map[string]string{"Referer": "http://192.168.1.2:5666/app/x/"}, "192.168.1.2:5666", "192.168.1.2:5666"},
+		{"origin first", true, true, "nas.lan", map[string]string{"Origin": "https://NAS.lan:5667", "Referer": "http://nas.lan:9/"}, "NAS.lan:5667", "NAS.lan:5667"},
+		{"other host name", true, true, "192.168.1.2", map[string]string{"Origin": "http://evil.example:5666"}, "192.168.1.2", ""},
+		{"no port in origin", true, true, "nas.example", map[string]string{"Origin": "https://nas.example"}, "nas.example", ""},
+		{"host has a port", true, true, "192.168.1.2:5666", map[string]string{"Referer": "http://192.168.1.2:8080/"}, "192.168.1.2:5666", ""},
+		{"fygoos sent xfh", true, true, "192.168.1.2", map[string]string{"Referer": "http://192.168.1.2:5666/", "X-Forwarded-Host": "a:1"}, "192.168.1.2", "a:1"},
+		{"no origin nor referer", true, true, "192.168.1.2", nil, "192.168.1.2", ""},
+		{"not a web origin", true, true, "192.168.1.2", map[string]string{"Referer": "ftp://192.168.1.2:21/"}, "192.168.1.2", ""},
+		{"tcp unchanged", true, false, "192.168.1.2", map[string]string{"Referer": "http://192.168.1.2:5666/"}, "192.168.1.2", ""},
+		{"flag off", false, true, "192.168.1.2", map[string]string{"Referer": "http://192.168.1.2:5666/"}, "192.168.1.2", ""},
+	}
+	for _, c := range cases {
+		h := Proxy{Target: target, Prefix: "/app/x", HostFromOrigin: c.on}.Handler()
+		r := req(c.host, c.hdr)
+		if c.socket {
+			r = onSocket(r)
+		}
+		resp := do(h, r)
+		if got := resp.Header.Get("X-Host"); got != c.wantHost {
+			t.Errorf("%s: Host = %q, want %q", c.name, got, c.wantHost)
+		}
+		if got := resp.Header.Get("Echo-X-Forwarded-Host"); got != c.wantXFH {
+			t.Errorf("%s: X-Forwarded-Host = %q, want %q", c.name, got, c.wantXFH)
+		}
+	}
+}

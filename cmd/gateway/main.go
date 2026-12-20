@@ -28,6 +28,7 @@ func main() {
 		theme    = flag.Bool("theme", false, "make the app's auto theme follow FygoOS")
 		message  = flag.String("unavailable", "", "message shown while the app is not answering")
 		csp      = flag.String("csp", "off", "Content-Security-Policy: off, report or enforce")
+		fromOrig = flag.Bool("host-from-origin", false, "socket: add the browser's port to Host from Origin/Referer (apps with a Host vs Origin CSRF check)")
 		cspExtra list
 		storage  list
 		inject   list
@@ -48,7 +49,7 @@ func main() {
 		log.Fatalf("-csp %q: want off, report or enforce", *csp)
 	}
 
-	p := gateway.Proxy{Target: *target, Prefix: *prefix, StripPrefix: *strip, Unavailable: *message, CSP: mode, CSPExtra: cspExtra}
+	p := gateway.Proxy{Target: *target, Prefix: *prefix, StripPrefix: *strip, Unavailable: *message, CSP: mode, CSPExtra: cspExtra, HostFromOrigin: *fromOrig}
 	if *theme {
 		kv := map[string]string{}
 		for _, s := range storage {
