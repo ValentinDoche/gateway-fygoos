@@ -56,8 +56,8 @@ type Proxy struct {
 // True-Client-IP) are never passed on as the client sent them. On the TCP
 // port, X-Forwarded-For and X-Real-IP are set to the peer address,
 // X-Forwarded-Proto to http, and X-Trim-* headers (FygoOS identity) are
-// removed. On the socket, X-Trim-*, X-Forwarded-For and X-Real-IP from the
-// FygoOS gateway are kept, and cookies the app sets for "/" are limited to
+// removed. On the socket, X-Trim-*, X-Forwarded-For, X-Forwarded-Host,
+// X-Forwarded-Proto and X-Real-IP from the FygoOS gateway are kept, and cookies the app sets for "/" are limited to
 // the prefix. The Host header is passed as the client sent it.
 func (p Proxy) Handler() http.Handler {
 	base := strings.TrimSuffix(p.Prefix, "/")
@@ -169,7 +169,7 @@ func forwardHeaders(pr *httputil.ProxyRequest) {
 	}
 	if FromSocket(pr.In) {
 		// From the FygoOS gateway: keep what it set.
-		for _, k := range []string{"X-Forwarded-For", "X-Real-Ip"} {
+		for _, k := range []string{"X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "X-Real-Ip"} {
 			if v, ok := pr.In.Header[k]; ok {
 				h[k] = v
 			}
@@ -225,13 +225,41 @@ func acceptsGzip(ae string) bool {
 	return false
 }
 
-// injectTags adds tags right after <head>.
+// injectTags adds tags right after the document's <head> tag (attributes
+// allowed). A "<head" that comes after the first <script> or <body> is not
+// the document head (e.g. inside a JavaScript string of an HTML fragment), so
+// pages without a real head are left unchanged.
 func injectTags(b, tags []byte) []byte {
-	if i := bytes.Index(asciiLower(b), []byte("<head>")); i >= 0 {
-		i += len("<head>")
-		b = append(b[:i:i], append(tags, b[i:]...)...)
+	i := headEnd(asciiLower(b))
+	if i < 0 {
+		return b
 	}
-	return b
+	return append(b[:i:i], append(tags, b[i:]...)...)
+}
+
+// headEnd returns the index right after the document's <head ...> tag, or -1.
+func headEnd(l []byte) int {
+	limit := len(l)
+	for _, t := range []string{"<script", "<body"} {
+		if j := bytes.Index(l, []byte(t)); j >= 0 && j < limit {
+			limit = j
+		}
+	}
+	for off := 0; off < limit; {
+		j := bytes.Index(l[off:limit], []byte("<head"))
+		if j < 0 {
+			return -1
+		}
+		j += off + len("<head")
+		if j < len(l) && (l[j] == '>' || l[j] == ' ' || l[j] == '\t' || l[j] == '\n' || l[j] == '\r') {
+			if k := bytes.IndexByte(l[j:], '>'); k >= 0 && j+k < limit {
+				return j + k + 1
+			}
+			return -1
+		}
+		off = j // e.g. <header>
+	}
+	return -1
 }
 
 // asciiLower lowercases ASCII letters only, so indexes match the original.

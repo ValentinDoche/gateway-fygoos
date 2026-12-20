@@ -98,3 +98,19 @@ func TestProxyScripts(t *testing.T) {
 		t.Error("ThemeScript(nil) sets localStorage")
 	}
 }
+
+func TestInjectTagsHead(t *testing.T) {
+	tag := []byte("<s>")
+	for _, c := range []struct{ in, want string }{
+		{"<html><head><title>x</title></head>", "<html><head><s><title>x</title></head>"},
+		{`<html><HEAD lang="en"><title>x`, `<html><HEAD lang="en"><s><title>x`},
+		{"<header>a</header><head>b", "<header>a</header><head><s>b"},
+		{`<div><script>var t = "<head>";</script></div>`, `<div><script>var t = "<head>";</script></div>`},
+		{"<body><head>", "<body><head>"},
+		{"no head", "no head"},
+	} {
+		if got := string(injectTags([]byte(c.in), tag)); got != c.want {
+			t.Errorf("%q: got %q, want %q", c.in, got, c.want)
+		}
+	}
+}
