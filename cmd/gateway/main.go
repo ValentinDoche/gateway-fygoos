@@ -35,6 +35,7 @@ func main() {
 	flag.Var(&storage, "theme-storage", "key=value: localStorage default set with -theme (repeatable)")
 	flag.Var(&inject, "inject", "JavaScript file loaded first in every page (repeatable)")
 	flag.Var(&cspExtra, "csp-extra", "directive added to the policy, e.g. \"script-src 'unsafe-eval'\" (repeatable)")
+	logHeaders := flag.Int("log-headers", 0, "log the headers of the first N requests (debugging)")
 	flag.Parse()
 	if *target == "" || *prefix == "" {
 		log.Fatal("-target and -prefix are required")
@@ -68,7 +69,7 @@ func main() {
 	}
 
 	log.Printf("forwarding %s to %s", *prefix, *target)
-	if err := gateway.Serve(context.Background(), p.Handler(), *socket, *settings); err != nil {
+	if err := gateway.Serve(context.Background(), gateway.LogHeaders(p.Handler(), *logHeaders), *socket, *settings); err != nil {
 		log.Fatal(err)
 	}
 }
