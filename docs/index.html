@@ -185,6 +185,7 @@ open_mode=window</code></pre>
   <tr><td><code>-theme-storage key=value</code></td><td>none</td><td>With <code>-theme</code>: set a localStorage key on first load if it is not set. Repeatable.</td></tr>
   <tr><td><code>-inject file.js</code></td><td>none</td><td>Add an app-specific script to every page. Repeatable. See <a href="#scripts">Adding a script</a>.</td></tr>
   <tr><td><code>-unavailable</code></td><td>generic text</td><td>Message (HTTP 502) shown while the app is not answering, e.g. during startup.</td></tr>
+  <tr><td><code>-log-headers N</code></td><td>0</td><td>Debugging: log the listener, Host and request headers of the first N requests to the gateway log (Cookie and Authorization hidden). Use it to see what the FygoOS gateway sends on the socket.</td></tr>
   <tr><td><code>-csp off|report|enforce</code></td><td><code>off</code></td><td>Add a <a href="#sec-csp">Content-Security-Policy</a> to the app's responses, report-only or enforced.</td></tr>
   <tr><td><code>-csp-extra "directive sources"</code></td><td>none</td><td>Add sources or directives to the policy, e.g. <code>-csp-extra "worker-src 'self' blob:"</code>. Several directives can be separated by <code>;</code>. Repeatable.</td></tr>
 </table>
@@ -206,7 +207,7 @@ open_mode=window</code></pre>
 </ul>
 
 <h2 id="scripts">Adding a script</h2>
-<p>Scripts are served by the gateway at <code>&lt;prefix&gt;/__fygoos/&lt;name&gt;</code> and added right after <code>&lt;head&gt;</code> in every HTML response, in order (the theme script first). They load before the app's own code, so they can patch browser APIs or set defaults the app reads at startup.</p>
+<p>Scripts are served by the gateway at <code>&lt;prefix&gt;/__fygoos/&lt;name&gt;</code> and added right after the document's <code>&lt;head&gt;</code> tag (attributes allowed) in every HTML response, in order (the theme script first). A <code>&lt;head</code> found after the first <code>&lt;script</code> or <code>&lt;body</code> is not the document head (for example inside a JavaScript string of an HTML fragment), so such pages are left unchanged. They load before the app's own code, so they can patch browser APIs or set defaults the app reads at startup.</p>
 <div class="box note">Scripts are added to HTML responses only (<code>Content-Type: text/html</code>). For page requests, the gateway drops <code>Accept-Encoding</code> so the app answers uncompressed; a page that still comes back compressed is passed through unchanged.</div>
 
 <h3 id="scripts-flag">With -inject</h3>
@@ -369,7 +370,7 @@ gateway.Serve(ctx, mux, *socket, *settings)</code></pre>
 <ul>
   <li>always removes <code>Forwarded</code>, <code>X-Forwarded-For</code>, <code>X-Forwarded-Host</code>, <code>X-Forwarded-Proto</code>, <code>X-Real-IP</code> and <code>True-Client-IP</code>;</li>
   <li>on the TCP port: sets <code>X-Forwarded-For</code> and <code>X-Real-IP</code> to the peer address and <code>X-Forwarded-Proto: http</code>, and removes <code>X-Trim-*</code> headers (FygoOS identity headers, which only the FygoOS gateway may send);</li>
-  <li>on the socket: keeps <code>X-Trim-*</code>, <code>X-Forwarded-For</code> and <code>X-Real-IP</code> as the FygoOS gateway sent them;</li>
+  <li>on the socket: keeps <code>X-Trim-*</code>, <code>X-Forwarded-For</code>, <code>X-Forwarded-Host</code>, <code>X-Forwarded-Proto</code> and <code>X-Real-IP</code> as the FygoOS gateway sent them (apps with reverse proxy support, like qBittorrent, use <code>X-Forwarded-Host</code> for their CSRF check);</li>
   <li>passes the <code>Host</code> header as the client sent it.</li>
 </ul>
 <p>With a reverse proxy in front of the external port, the app sees the reverse proxy's address, not the client's.</p>
@@ -410,6 +411,7 @@ gateway.Serve(ctx, mux, *socket, *settings)</code></pre>
   <tr><td><code>Proxy.Handler() http.Handler</code></td><td>The proxy. Streams responses (<code>FlushInterval = -1</code>), passes WebSocket upgrades, handles <a href="#sec-headers">client headers</a> and <a href="#sec-cookies">cookies</a>.</td></tr>
   <tr><td><code>Script{Name, Code}</code></td><td>A JavaScript file served by the proxy.</td></tr>
   <tr><td><code>ThemeScript(storage map[string]string) string</code></td><td>The theme script, with optional localStorage defaults.</td></tr>
+  <tr><td><code>LogHeaders(h, n) http.Handler</code></td><td>Logs the headers of the first <code>n</code> requests (<code>-log-headers</code>).</td></tr>
   <tr><td><code>ReadSettings(path) Settings</code></td><td>Parses the settings file. Missing file: zero value.</td></tr>
   <tr><td><code>Settings{Port, External}.Addr() string</code></td><td><code>127.0.0.1:&lt;port&gt;</code>, <code>:&lt;port&gt;</code> with External access, or empty if the port is invalid.</td></tr>
 </table>

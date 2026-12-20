@@ -54,7 +54,7 @@ For apps with special needs, import `github.com/ValentinDoche/gateway-fygoos`:
 Pin it as a Go tool in the package's `src/go.mod` (Go 1.24+), so `go mod tidy` keeps it:
 
 ```bash
-cd src && go get -tool github.com/ValentinDoche/gateway-fygoos/cmd/gateway@v1.1.1
+cd src && go get -tool github.com/ValentinDoche/gateway-fygoos/cmd/gateway@v1.1.2
 ```
 
 and build it in `build.sh`:
@@ -65,7 +65,7 @@ and build it in `build.sh`:
   github.com/ValentinDoche/gateway-fygoos/cmd/gateway)
 ```
 
-A package with its own server imports the library instead (`go get github.com/ValentinDoche/gateway-fygoos@v1.1.1`).
+A package with its own server imports the library instead (`go get github.com/ValentinDoche/gateway-fygoos@v1.1.2`).
 
 ## Develop
 
