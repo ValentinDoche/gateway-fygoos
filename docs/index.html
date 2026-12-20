@@ -185,7 +185,8 @@ open_mode=window</code></pre>
   <tr><td><code>-theme-storage key=value</code></td><td>none</td><td>With <code>-theme</code>: set a localStorage key on first load if it is not set. Repeatable.</td></tr>
   <tr><td><code>-inject file.js</code></td><td>none</td><td>Add an app-specific script to every page. Repeatable. See <a href="#scripts">Adding a script</a>.</td></tr>
   <tr><td><code>-unavailable</code></td><td>generic text</td><td>Message (HTTP 502) shown while the app is not answering, e.g. during startup.</td></tr>
-  <tr><td><code>-log-headers N</code></td><td>0</td><td>Debugging: log the listener, Host and request headers of the first N requests to the gateway log (Cookie and Authorization hidden). Use it to see what the FygoOS gateway sends on the socket.</td></tr>
+  <tr><td><code>-host-from-origin</code></td><td>off</td><td>For apps that reject requests whose <code>Origin</code>/<code>Referer</code> does not match the <code>Host</code> (CSRF check, e.g. qBittorrent): puts the browser's port back into <code>Host</code> on the socket. See <a href="#host-origin">Host and Origin</a>.</td></tr>
+  <tr><td><code>-log-headers N</code></td><td>0</td><td>Debugging: log the listener, Host and request headers of the first N requests to the gateway log. Credentials are hidden: <code>Cookie</code>, <code>Authorization</code>, <code>Proxy-Authorization</code>, headers whose name contains <code>api-key</code>, <code>apikey</code>, <code>token</code>, <code>secret</code> or <code>password</code>, and query strings (path and <code>Referer</code>/<code>Origin</code>). Use it to see what the FygoOS gateway sends on the socket, then remove it.</td></tr>
   <tr><td><code>-csp off|report|enforce</code></td><td><code>off</code></td><td>Add a <a href="#sec-csp">Content-Security-Policy</a> to the app's responses, report-only or enforced.</td></tr>
   <tr><td><code>-csp-extra "directive sources"</code></td><td>none</td><td>Add sources or directives to the policy, e.g. <code>-csp-extra "worker-src 'self' blob:"</code>. Several directives can be separated by <code>;</code>. Repeatable.</td></tr>
 </table>
@@ -196,6 +197,24 @@ open_mode=window</code></pre>
 <p>Run the app with its base URL set to the prefix (qui: <code>QUI__BASE_URL=/app/qui/</code>, Sonarr: <code>SONARR__SERVER__URLBASE=/app/sonarr</code>). The gateway forwards paths unchanged. Requests that arrive without the prefix, for example <code>http://&lt;NAS IP&gt;:&lt;port&gt;/</code> on the external port, get it added, so both URLs work.</p>
 <h3>App without a base URL setting</h3>
 <p>Use <code>-strip-prefix</code>: the gateway removes the prefix before forwarding. This works only if the app uses relative links (<code>href="assets/app.js"</code>, not <code>href="/assets/app.js"</code>). Absolute links need rewriting with a <a href="#hook-response">response hook</a>.</p>
+
+<h2 id="host-origin">Host and Origin (-host-from-origin)</h2>
+<p>The FygoOS gateway passes the <code>Host</code> header without the port of its web UI, and sends no <code>X-Forwarded-Host</code>. For a window opened from <code>http://192.168.1.2:5666</code>, the app receives:</p>
+<pre><code>Host: 192.168.1.2
+Referer: http://192.168.1.2:5666/app/myapp/
+Origin: http://192.168.1.2:5666          (POST, fetch)</code></pre>
+<p>Apps with a CSRF check that compares the <code>Origin</code> or <code>Referer</code> host and port with the <code>Host</code> (or <code>X-Forwarded-Host</code>) see <code>192.168.1.2:5666</code> ≠ <code>192.168.1.2</code> and refuse the request. The page itself usually loads (a frame navigation from FygoOS has no matching problem or no <code>Referer</code>), then every script, stylesheet, image and API call fails, typically with 401 or 403. qBittorrent does this.</p>
+<p>With <code>-host-from-origin</code>, for each request that came in on the socket, the gateway:</p>
+<ol>
+  <li>does nothing if FygoOS sent an <code>X-Forwarded-Host</code> (a future FygoOS that sends it is used as is) or if <code>Host</code> already has a port;</li>
+  <li>reads the <code>Origin</code> header, or the <code>Referer</code> when there is no <code>Origin</code> (or <code>Origin: null</code>);</li>
+  <li>uses it only if it is an <code>http</code>/<code>https</code> URL with an explicit port whose host name equals the <code>Host</code> (case ignored);</li>
+  <li>then sets <code>Host</code> and <code>X-Forwarded-Host</code> to that <code>host:port</code>, e.g. <code>192.168.1.2:5666</code>.</li>
+</ol>
+<p>Both headers are set so it works for apps that read <code>Host</code> and for apps with reverse proxy support that read <code>X-Forwarded-Host</code>. Requests on the TCP port are never changed. Requests without <code>Origin</code> and <code>Referer</code> are unchanged.</p>
+<p><strong>Security.</strong> The app's CSRF check keeps working against other sites: a request from <code>http://evil.example:5666</code> has another host name, so nothing is changed and the app still refuses it. The one difference: a page served on another port of the same NAS (<code>http://192.168.1.2:8080</code>) now passes the check. Such pages are already same-site with FygoOS for cookies, and FygoOS windows already share one origin (see <a href="#sec-origin">Shared origin</a>), so this adds little. Do not turn off the app's own CSRF protection instead: with a login-free window, it is what stops another site from driving the app through the FygoOS session.</p>
+<p><strong>When to use it.</strong> Assets or API calls fail in the FygoOS window with 401/403 while the page itself loads, and the app works on the external port. Check with <code>-log-headers 30</code>: <code>Host</code> without the port and a <code>Referer</code> with it. Apps with a base URL and no such check (the *arr apps, qui) do not need it.</p>
+<p>Library: <code>Proxy{..., HostFromOrigin: true}</code>.</p>
 
 <h2 id="theme">Theme</h2>
 <p>FygoOS sets <code>theme-mode="dark"</code> on its <code>&lt;body&gt;</code> in dark mode. Through the gateway, the app window has the same origin as FygoOS, so a script inside it can read <code>window.parent.document.body</code>.</p>
@@ -371,7 +390,7 @@ gateway.Serve(ctx, mux, *socket, *settings)</code></pre>
   <li>always removes <code>Forwarded</code>, <code>X-Forwarded-For</code>, <code>X-Forwarded-Host</code>, <code>X-Forwarded-Proto</code>, <code>X-Real-IP</code> and <code>True-Client-IP</code>;</li>
   <li>on the TCP port: sets <code>X-Forwarded-For</code> and <code>X-Real-IP</code> to the peer address and <code>X-Forwarded-Proto: http</code>, and removes <code>X-Trim-*</code> headers (FygoOS identity headers, which only the FygoOS gateway may send);</li>
   <li>on the socket: keeps <code>X-Trim-*</code>, <code>X-Forwarded-For</code>, <code>X-Forwarded-Host</code>, <code>X-Forwarded-Proto</code> and <code>X-Real-IP</code> as the FygoOS gateway sent them (apps with reverse proxy support, like qBittorrent, use <code>X-Forwarded-Host</code> for their CSRF check);</li>
-  <li>passes the <code>Host</code> header as the client sent it.</li>
+  <li>passes the <code>Host</code> header as the client sent it, except with <a href="#host-origin"><code>-host-from-origin</code></a> on the socket.</li>
 </ul>
 <p>With a reverse proxy in front of the external port, the app sees the reverse proxy's address, not the client's.</p>
 <p>Handlers can tell the listener apart with <code>gateway.FromSocket(r)</code>: true for requests that came in on the socket through <code>Serve</code>, false otherwise (also for handlers used outside <code>Serve</code>).</p>
@@ -408,6 +427,7 @@ gateway.Serve(ctx, mux, *socket, *settings)</code></pre>
   <tr><td><code>Proxy.CSPExtra</code></td><td><code>[]string</code>, directives added to the policy.</td></tr>
   <tr><td><code>Proxy.ModifyResponse</code></td><td><code>func(*http.Response) error</code>, runs after the gateway's changes (scripts, policy, cookies), so it can adjust them.</td></tr>
   <tr><td><code>Proxy.Unavailable</code></td><td>Message for HTTP 502 when the app does not answer.</td></tr>
+  <tr><td><code>Proxy.HostFromOrigin</code></td><td>Socket requests: browser port added to <code>Host</code> and <code>X-Forwarded-Host</code> from <code>Origin</code>/<code>Referer</code> (<code>-host-from-origin</code>, see <a href="#host-origin">Host and Origin</a>).</td></tr>
   <tr><td><code>Proxy.Handler() http.Handler</code></td><td>The proxy. Streams responses (<code>FlushInterval = -1</code>), passes WebSocket upgrades, handles <a href="#sec-headers">client headers</a> and <a href="#sec-cookies">cookies</a>.</td></tr>
   <tr><td><code>Script{Name, Code}</code></td><td>A JavaScript file served by the proxy.</td></tr>
   <tr><td><code>ThemeScript(storage map[string]string) string</code></td><td>The theme script, with optional localStorage defaults.</td></tr>
@@ -429,6 +449,12 @@ gateway.Serve(ctx, mux, *socket, *settings)</code></pre>
   -target 127.0.0.1:48989 -prefix /app/sonarr \
   -csp enforce -csp-extra "worker-src 'self' blob:" \
   -theme -unavailable "Sonarr is starting, try again in a few seconds."</code></pre>
+<h3>qBittorrent</h3>
+<p>No base URL setting, relative links only; its CSRF check compares <code>Origin</code>/<code>Referer</code> with the host (reverse proxy support on: <code>X-Forwarded-Host</code>); its Web UI takes <code>window.parent</code> for its own main window, fixed by a small injected script; inline scripts in its fragments rule out the gateway CSP:</p>
+<pre><code>gateway-$(arch) -socket "$TRIM_APPDEST/app.sock" -settings "$TRIM_PKGVAR/settings" \
+  -target 127.0.0.1:48080 -prefix /app/qbittorrent-nox -strip-prefix \
+  -host-from-origin -theme -inject "$TRIM_APPDEST/scripts/fygoos.js" \
+  -unavailable "qBittorrent is starting, try again in a few seconds."</code></pre>
 <h3>OpenSpeedTest</h3>
 <p>Own Go server (static files, download and upload tests) wrapped in <code>gateway.Serve</code>. Its theme script is specific to OpenSpeedTest's dark mode stylesheet, so it is part of its server, not of the gateway.</p>
 
@@ -441,6 +467,7 @@ gateway.Serve(ctx, mux, *socket, *settings)</code></pre>
   <tr><td>Port not reachable from the LAN</td><td><code>port_access=true</code> in the settings file; <code>ss -ltn</code> should show <code>*:&lt;port&gt;</code>, not <code>127.0.0.1:&lt;port&gt;</code>; "cannot listen" in <code>gateway.log</code> means the port is taken.</td></tr>
   <tr><td>Theme does not follow FygoOS</td><td>App theme on auto/system; page fetched through the gateway (script tag after <code>&lt;head&gt;</code>); app uses <code>matchMedia</code>, otherwise use <code>-inject</code>.</td></tr>
   <tr><td>Part of the app broken with <code>-csp enforce</code></td><td><code>csp enforce:</code> lines in <code>gateway.log</code> or the browser console name the blocked directive; allow what is needed with <code>-csp-extra</code>, or use <code>-csp report</code>.</td></tr>
+  <tr><td>Page loads in the window, then assets and API calls get 401/403</td><td>The app compares <code>Origin</code>/<code>Referer</code> with <code>Host</code>, and FygoOS drops the port from <code>Host</code>. Use <a href="#host-origin"><code>-host-from-origin</code></a>.</td></tr>
   <tr><td>Live updates stall</td><td>Through a reverse proxy in front of the external port: disable buffering (nginx: <code>proxy_buffering off</code>) and pass WebSocket upgrades.</td></tr>
 </table>
 <p>Test without FygoOS:</p>

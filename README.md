@@ -28,6 +28,8 @@ gateway -socket "$TRIM_APPDEST/app.sock" -settings "$TRIM_PKGVAR/settings" \
 | `-unavailable` | Message shown while the app is not answering. |
 | `-csp off\|report\|enforce` | Content-Security-Policy on the app's responses: `script-src 'self'` plus hashes of the page's inline scripts, `object-src 'none'`, `base-uri 'self'`. Violations are logged. Default `off`. |
 | `-csp-extra "directive sources"` | Add to the policy, e.g. `"worker-src 'self' blob:"`. Repeatable. |
+| `-host-from-origin` | For apps whose CSRF check compares `Origin`/`Referer` with `Host` (qBittorrent): FygoOS drops its port from `Host`, so on the socket the gateway takes `host:port` from `Origin`/`Referer` when the host name matches, for `Host` and `X-Forwarded-Host`. See the docs. |
+| `-log-headers N` | Debugging: log the headers of the first N requests, credentials and query strings hidden. |
 
 Responses are streamed (SSE) and WebSockets pass through.
 
@@ -54,7 +56,7 @@ For apps with special needs, import `github.com/ValentinDoche/gateway-fygoos`:
 Pin it as a Go tool in the package's `src/go.mod` (Go 1.24+), so `go mod tidy` keeps it:
 
 ```bash
-cd src && go get -tool github.com/ValentinDoche/gateway-fygoos/cmd/gateway@v1.1.2
+cd src && go get -tool github.com/ValentinDoche/gateway-fygoos/cmd/gateway@v1.1.3
 ```
 
 and build it in `build.sh`:
@@ -65,7 +67,7 @@ and build it in `build.sh`:
   github.com/ValentinDoche/gateway-fygoos/cmd/gateway)
 ```
 
-A package with its own server imports the library instead (`go get github.com/ValentinDoche/gateway-fygoos@v1.1.2`).
+A package with its own server imports the library instead (`go get github.com/ValentinDoche/gateway-fygoos@v1.1.3`).
 
 ## Develop
 
