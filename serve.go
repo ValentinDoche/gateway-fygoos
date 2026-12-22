@@ -20,7 +20,10 @@ const (
 	shutdownGrace     = 5 * time.Second
 )
 
-type socketKey struct{}
+type (
+	socketKey  struct{}
+	peerUIDKey struct{}
+)
 
 // FromSocket reports whether r came in on the Unix socket (the FygoOS
 // gateway) rather than on the TCP port. Only requests served by [Serve] can be
@@ -30,13 +33,28 @@ func FromSocket(r *http.Request) bool {
 	return v
 }
 
+// PeerUID returns the UID of the process connected to the Unix socket. The
+// socket is open to every local user (mode 0666): a handler that trusts the
+// X-Trim-* headers, or acts with more rights than its callers, must check it.
+// ok is false on the TCP port, outside [Serve], on systems other than Linux,
+// or if the kernel gave no answer; uid is then 0, which is not root: always
+// check ok.
+func PeerUID(r *http.Request) (uid uint32, ok bool) {
+	uid, ok = r.Context().Value(peerUIDKey{}).(uint32)
+	return uid, ok
+}
+
 // newServer has header and idle timeouts but no read or write timeout, so
 // SSE, WebSockets and long uploads keep working.
 func newServer(h http.Handler, socket bool) *http.Server {
 	s := &http.Server{Handler: h, ReadHeaderTimeout: readHeaderTimeout, IdleTimeout: idleTimeout}
 	if socket {
-		s.ConnContext = func(ctx context.Context, _ net.Conn) context.Context {
-			return context.WithValue(ctx, socketKey{}, true)
+		s.ConnContext = func(ctx context.Context, c net.Conn) context.Context {
+			ctx = context.WithValue(ctx, socketKey{}, true)
+			if uid, ok := peerUID(c); ok {
+				ctx = context.WithValue(ctx, peerUIDKey{}, uid)
+			}
+			return ctx
 		}
 	}
 	return s
@@ -56,6 +74,7 @@ func Serve(ctx context.Context, h http.Handler, socket, settings string) error {
 	}
 	defer os.Remove(socket)
 	// 0666: the FygoOS gateway connects as a user the package does not know.
+	// Handlers can check who connected with PeerUID.
 	if err := os.Chmod(socket, 0666); err != nil {
 		ul.Close()
 		return fmt.Errorf("chmod %s: %w", socket, err)
