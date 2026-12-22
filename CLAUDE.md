@@ -14,6 +14,12 @@ Go module `github.com/ValentinDoche/gateway-fygoos`, shared by the FygoOS app pa
 - `cmd/gateway`: the binary packages ship, configured by flags.
 - `docs/index.html`: full user documentation (flags, scripts, hooks, API). Update it with any change to flags or the API.
 
+## Scope
+
+- This repo only. A session working here handles gateway-fygoos and nothing else: the app packages in `../` are read for context, never changed from here.
+- Issues of the other repos are not handled here. A need found for a package may be opened as an issue in that package's repo; its discussion, implementation and release belong to that repo.
+- Cause outside this repo: when a bug or a vulnerability has its cause outside this repo (the app behind the gateway, a dependency, FygoOS), explain it to the owner and wait for the answer before starting a workaround here. Analysis may start at once, implementation may not. Give: where the cause is, what is proven and what is not, and the options (work around it here, report it upstream, change the package configuration, do nothing).
+
 ## Rules
 
 - Generic only. App specifics go through flags (`-theme-storage`, `-inject`, `-strip-prefix`, `-csp-extra`, `-host-from-origin`, `-loopback-peer-as`) or, if a flag isn't enough, the app's own main using the library. Add a flag only when a second app needs it.
