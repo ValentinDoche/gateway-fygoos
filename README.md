@@ -50,7 +50,7 @@ Details: [docs/index.html](https://htmlpreview.github.io/?https://github.com/Val
 
 For apps with special needs, import `github.com/ValentinDoche/gateway-fygoos`:
 
-- `gateway.Serve(ctx, handler, socket, settings)`: socket + port handling around any handler (OpenSpeedTest uses it with its own server). `gateway.FromSocket(r)` tells which listener a request came from.
+- `gateway.Serve(ctx, handler, socket, settings)`: socket + port handling around any handler (OpenSpeedTest uses it with its own server). `gateway.FromSocket(r)` tells which listener a request came from, `gateway.PeerUID(r)` which local user connected to the socket.
 - `gateway.Proxy{...}.Handler()`: the proxy, with `Scripts`, `CSP`/`CSPExtra` and a `ModifyResponse` hook.
 - `gateway.ThemeScript(storage)`: the theme script.
 

@@ -403,6 +403,13 @@ gateway.Serve(ctx, mux, *socket, *settings)</code></pre>
 	}
 	proxy.ServeHTTP(w, r)
 })</code></pre>
+<p>The socket is open to every local user, so <code>FromSocket</code> does not prove that a request comes from FygoOS: any process on the NAS can connect and send its own <code>X-Trim-*</code> headers. A handler that trusts them, or runs as root, should also check the UID of the connecting process with <code>gateway.PeerUID(r)</code> (Linux, <code>SO_PEERCRED</code>):</p>
+<pre><code>uid, ok := gateway.PeerUID(r)
+if !ok || uid != gatewayUID { // the UID FygoOS connects with
+	http.Error(w, "only from the FygoOS window", http.StatusForbidden)
+	return
+}</code></pre>
+<p><code>ok</code> is false when the UID is not known (TCP port, outside <code>Serve</code>, not on Linux); <code>uid</code> is then 0, which does not mean root. The <code>gateway</code> command does not make this check.</p>
 
 <h3 id="sec-loopback">Loopback clients on the TCP port</h3>
 <p>Some apps have a "no login for localhost" or "no login for local addresses" setting. Behind the gateway, such an app cannot tell the FygoOS window (socket) from a program on the NAS that connects to <code>127.0.0.1:&lt;port&gt;</code>: both look like a localhost client. That program then gets in without a password. If it is a reverse proxy, so do its visitors.</p>
@@ -441,7 +448,7 @@ gateway.Serve(ctx, mux, *socket, *settings)</code></pre>
   <li>Both listeners: 10 s to read request headers, 120 s idle keep-alive. No read or write timeout, so SSE, WebSockets and long uploads work.</li>
   <li>TCP port: at most 512 connections; more are closed at once.</li>
   <li>When the port changes or External access is turned off, every connection on the old address is closed, WebSockets included.</li>
-  <li>The socket has mode 0666 (the FygoOS gateway's user is not known). If it cannot be set up or stops serving, <code>Serve</code> returns an error and the command exits, so the package status shows it.</li>
+  <li>The socket has mode 0666 (the FygoOS gateway's user is not known); handlers can check who connected with <code>PeerUID</code>. If it cannot be set up or stops serving, <code>Serve</code> returns an error and the command exits, so the package status shows it.</li>
 </ul>
 
 <h2 id="api">Library reference</h2>
@@ -449,6 +456,7 @@ gateway.Serve(ctx, mux, *socket, *settings)</code></pre>
   <tr><th>Name</th><th>Description</th></tr>
   <tr><td><code>Serve(ctx, h, socket, settings) error</code></td><td>Serves <code>h</code> on the Unix socket (mode 0666) and on the port from the settings file, re-read every 5 s. Returns nil on <code>SIGTERM</code>, <code>SIGINT</code> or when <code>ctx</code> is done, an error if the socket fails, and removes the socket. See <a href="#sec-conns">Timeouts and connections</a>.</td></tr>
   <tr><td><code>FromSocket(r) bool</code></td><td>Whether <code>r</code> came in on the socket (through <code>Serve</code>).</td></tr>
+  <tr><td><code>PeerUID(r) (uid uint32, ok bool)</code></td><td>UID of the process connected to the socket. <code>ok</code> is false on the TCP port, outside <code>Serve</code> and on systems other than Linux. See <a href="#sec-headers">client headers</a>.</td></tr>
   <tr><td><code>Proxy</code></td><td>Reverse proxy configuration (fields below).</td></tr>
   <tr><td><code>Proxy.Target</code></td><td>App address, <code>host:port</code>.</td></tr>
   <tr><td><code>Proxy.Prefix</code></td><td>Gateway prefix. Added to requests that lack it, unless <code>StripPrefix</code>.</td></tr>
