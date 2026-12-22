@@ -1,5 +1,7 @@
 # gateway-fygoos
 
+[![Support me on Ko-fi](https://img.shields.io/badge/Ko--fi-Support_me-FF5E5B?logo=kofi&logoColor=white)](https://ko-fi.com/valentindoche/donate)
+
 Connects a web app to the FygoOS (fnOS) desktop, for native App Center packages.
 
 FygoOS opens app windows through its gateway, which talks to a Unix socket in the package. Most apps only listen on TCP. The gateway listens on that socket and forwards to the app. It also opens the app's port from the package settings: on `127.0.0.1` only, so other apps on the NAS can use it, or on all addresses when external access is on. Changes apply within 5 seconds.
