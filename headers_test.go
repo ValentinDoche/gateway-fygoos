@@ -73,6 +73,97 @@ func TestForwardHeaders(t *testing.T) {
 	}
 }
 
+func TestLoopbackPeerAs(t *testing.T) {
+	s := echo(t, "x")
+	const as = "192.0.2.1"
+	cases := []struct {
+		name   string
+		as     string
+		socket bool
+		peer   string
+		want   string
+	}{
+		{"ipv4", as, false, "127.0.0.1:40000", as},
+		{"ipv4 other loopback", as, false, "127.8.9.10:40000", as},
+		{"ipv6", as, false, "[::1]:40000", as},
+		{"ipv6 zone", as, false, "[::1%lo]:40000", as},
+		{"ipv4-mapped", as, false, "[::ffff:127.0.0.1]:40000", as},
+		{"ipv4-mapped hex, zone", as, false, "[::ffff:7f00:2%lo]:40000", as},
+		{"ipv6 value", "2001:db8::1", false, "127.0.0.1:40000", "2001:db8::1"},
+		{"canonical value", "0:0:0:0:0:ffff:c000:201", false, "127.0.0.1:40000", as},
+		{"no port", as, false, "127.0.0.1", as},
+		{"empty peer", as, false, "", as},
+		{"not an address", as, false, "localhost:40000", as},
+
+		{"lan peer", as, false, "192.168.1.50:40000", "192.168.1.50"},
+		{"ipv6 peer", as, false, "[2001:db8::5]:40000", "2001:db8::5"},
+		{"link-local peer", as, false, "[fe80::1%eth0]:40000", "fe80::1%eth0"},
+		{"mapped lan peer", as, false, "[::ffff:192.168.1.50]:40000", "::ffff:192.168.1.50"},
+
+		{"socket", as, true, "127.0.0.1:40000", "1.2.3.4"},
+		{"socket, unix peer", as, true, "@", "1.2.3.4"},
+
+		{"unset, ipv4", "", false, "127.0.0.1:40000", "127.0.0.1"},
+		{"unset, ipv6", "", false, "[::1]:40000", "::1"},
+		{"unset, ipv4-mapped", "", false, "[::ffff:127.0.0.1]:40000", "::ffff:127.0.0.1"},
+		{"unset, empty peer", "", false, "", ""},
+		{"unset, socket", "", true, "@", "1.2.3.4"},
+	}
+	for _, c := range cases {
+		h := Proxy{Target: strings.TrimPrefix(s.URL, "http://"), Prefix: "/app/x", LoopbackPeerAs: c.as}.Handler()
+		r := spoofed()
+		r.RemoteAddr = c.peer
+		proto, other := "http", ""
+		if c.socket {
+			r, proto, other = onSocket(r), "1.2.3.4", "1.2.3.4"
+		}
+		resp := do(h, r)
+		want := map[string]string{
+			"X-Forwarded-For": c.want, "X-Real-Ip": c.want, "X-Forwarded-Proto": proto,
+			"X-Forwarded-Host": other, "X-Trim-Uid": other, "Forwarded": "", "True-Client-Ip": "",
+		}
+		for k, v := range want {
+			if got := strings.Join(resp.Header.Values("Echo-"+k), "|"); got != v {
+				t.Errorf("%s: %s = %q, want %q", c.name, k, got, v)
+			}
+		}
+	}
+
+	// Nothing is added to a socket request without client headers.
+	r := httptest.NewRequest("GET", "/app/x/", nil)
+	r.RemoteAddr = "127.0.0.1:40000"
+	resp := do(Proxy{Target: strings.TrimPrefix(s.URL, "http://"), Prefix: "/app/x", LoopbackPeerAs: as}.Handler(), onSocket(r))
+	for _, k := range clientHeaders {
+		if v, ok := resp.Header["Echo-"+k]; ok {
+			t.Errorf("socket: %s added: %q", k, v)
+		}
+	}
+}
+
+func TestLoopbackPeerAsInvalid(t *testing.T) {
+	cases := []struct {
+		as string
+		ok bool
+	}{
+		{"", true}, {"192.0.2.1", true}, {"2001:db8::1", true}, {"::ffff:192.0.2.1", true},
+		{"nas", false}, {" ", false}, {"192.0.2.1 ", false}, {"192.0.2.1:80", false}, {"192.0.2.0/24", false}, {"[2001:db8::1]", false},
+		{"127.0.0.1", false}, {"127.1.2.3", false}, {"::1", false}, {"::1%lo", false}, {"::ffff:127.0.0.1", false},
+		{"0.0.0.0", false}, {"::", false}, {"::%lo", false}, {"::ffff:0.0.0.0", false}, {"fe80::1%eth0", false},
+		{"192.168.1.1", false}, {"fd00::1", false}, {"169.254.1.1", false}, {"239.1.2.3", false}, {"255.255.255.255", false},
+		{"::127.0.0.1", false}, {"64:ff9b::7f00:1", false},
+	}
+	for _, c := range cases {
+		func() {
+			defer func() {
+				if ok := recover() == nil; ok != c.ok {
+					t.Errorf("%q: accepted = %v, want %v", c.as, ok, c.ok)
+				}
+			}()
+			Proxy{Prefix: "/app/x", LoopbackPeerAs: c.as}.Handler()
+		}()
+	}
+}
+
 func TestScopeCookies(t *testing.T) {
 	s := echo(t, "x")
 	h := Proxy{Target: strings.TrimPrefix(s.URL, "http://"), Prefix: "/app/x/"}.Handler()

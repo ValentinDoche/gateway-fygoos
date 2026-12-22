@@ -7,9 +7,12 @@ import (
 	"net"
 	"net/http"
 	"net/http/httputil"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
+
+	"github.com/ValentinDoche/gateway-fygoos/internal/clientaddr"
 )
 
 // Script is a JavaScript file served by the proxy at <prefix>/__fygoos/<Name>
@@ -58,18 +61,38 @@ type Proxy struct {
 	// are unchanged: an Origin with another host name still fails the app's
 	// check. TCP requests are never changed.
 	HostFromOrigin bool
+
+	// LoopbackPeerAs is the client address given to the app, in
+	// X-Forwarded-For and X-Real-IP, for TCP requests whose peer is a loopback
+	// address (or can't be read), e.g. "192.0.2.1". For apps that skip
+	// authentication for local clients: other programs on the NAS reach the
+	// TCP port from 127.0.0.1. Empty: the peer address is passed as it is.
+	// Other TCP peers and socket requests are never changed.
+	//
+	// Handler panics if it is not an IP address or is a refused one: with a
+	// zone, loopback, unspecified, private (RFC 1918, fc00::/7), link-local,
+	// site-local, shared (100.64.0.0/10), 0.0.0.0/8, multicast, broadcast, or
+	// an IPv6 address that embeds one of these (IPv4-mapped, IPv4-compatible,
+	// NAT64 64:ff9b::/96, 6to4). Other reserved or special ranges are not
+	// checked: an address of the documentation range 192.0.2.0/24 is the
+	// recommended choice. The app gets the canonical form, IPv4 for an
+	// IPv4-mapped address.
+	LoopbackPeerAs string
 }
 
 // Handler returns the proxy handler. It streams responses (SSE) and passes
 // WebSocket upgrades.
 //
-// Client address headers (Forwarded, X-Forwarded-*, X-Real-IP,
-// True-Client-IP) are never passed on as the client sent them. On the TCP
-// port, X-Forwarded-For and X-Real-IP are set to the peer address,
-// X-Forwarded-Proto to http, and X-Trim-* headers (FygoOS identity) are
-// removed. On the socket, X-Trim-*, X-Forwarded-For, X-Forwarded-Host,
-// X-Forwarded-Proto and X-Real-IP from the FygoOS gateway are kept, and cookies the app sets for "/" are limited to
-// the prefix. The Host header is passed as the client sent it.
+// Forwarded, X-Forwarded-For, X-Forwarded-Host, X-Forwarded-Proto, X-Real-IP
+// and True-Client-IP are never passed on as a TCP client sent them; other
+// headers, such as X-Forwarded-Port, are. On the TCP port, X-Forwarded-For and
+// X-Real-IP are set to the peer address (see LoopbackPeerAs for loopback
+// peers), X-Forwarded-Proto to http, and X-Trim-* headers (FygoOS identity)
+// are removed. On the socket, X-Trim-*, X-Forwarded-For, X-Forwarded-Host,
+// X-Forwarded-Proto and X-Real-IP from the FygoOS gateway are kept, Forwarded
+// and True-Client-IP are removed, and cookies the app sets for "/" are limited
+// to the prefix. The Host header is passed as the client sent it, unless
+// HostFromOrigin changes it.
 func (p Proxy) Handler() http.Handler {
 	base := strings.TrimSuffix(p.Prefix, "/")
 	scripts := map[string]string{}
@@ -92,6 +115,13 @@ func (p Proxy) Handler() http.Handler {
 	default:
 		panic("gateway: unknown CSP mode " + strconv.Quote(string(p.CSP)))
 	}
+	loopbackAs := ""
+	if p.LoopbackPeerAs != "" {
+		var err error
+		if loopbackAs, err = clientaddr.Parse(p.LoopbackPeerAs); err != nil {
+			panic("gateway: LoopbackPeerAs " + strconv.Quote(p.LoopbackPeerAs) + ": " + err.Error())
+		}
+	}
 	rewriteHTML := len(tags) > 0 || csp != nil
 
 	target := &url.URL{Scheme: "http", Host: p.Target}
@@ -99,7 +129,7 @@ func (p Proxy) Handler() http.Handler {
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.SetURL(target)
 			pr.Out.Host = pr.In.Host
-			forwardHeaders(pr)
+			forwardHeaders(pr, loopbackAs)
 			if p.HostFromOrigin && FromSocket(pr.In) {
 				hostFromOrigin(pr)
 			}
@@ -176,7 +206,8 @@ func (p Proxy) Handler() http.Handler {
 // clientHeaders carry the client address; never trusted as sent.
 var clientHeaders = []string{"Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "X-Real-Ip", "True-Client-Ip"}
 
-func forwardHeaders(pr *httputil.ProxyRequest) {
+// forwardHeaders sets the client headers. loopbackAs: see [Proxy.LoopbackPeerAs].
+func forwardHeaders(pr *httputil.ProxyRequest, loopbackAs string) {
 	h := pr.Out.Header
 	for _, k := range clientHeaders {
 		h.Del(k)
@@ -195,11 +226,24 @@ func forwardHeaders(pr *httputil.ProxyRequest) {
 			delete(h, k)
 		}
 	}
-	if ip, _, err := net.SplitHostPort(pr.In.RemoteAddr); err == nil {
+	ip, _, err := net.SplitHostPort(pr.In.RemoteAddr)
+	if loopbackAs != "" && (err != nil || maybeLoopback(ip)) {
+		// Without these headers the app would see the gateway: 127.0.0.1.
+		ip, err = loopbackAs, nil
+	}
+	if err == nil {
 		h.Set("X-Forwarded-For", ip)
 		h.Set("X-Real-Ip", ip)
 	}
 	h.Set("X-Forwarded-Proto", "http")
+}
+
+// maybeLoopback: ip is a loopback address, IPv4-mapped or with a zone
+// included, or not an address at all. Unmap: older Go versions don't see
+// IPv4-mapped loopback addresses as loopback.
+func maybeLoopback(ip string) bool {
+	a, err := netip.ParseAddr(ip)
+	return err != nil || a.Unmap().IsLoopback()
 }
 
 // hostFromOrigin: see [Proxy.HostFromOrigin].

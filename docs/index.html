@@ -77,6 +77,7 @@
   <a class="sub" href="#sec-origin">Shared origin</a>
   <a class="sub" href="#sec-csp">Content-Security-Policy</a>
   <a class="sub" href="#sec-headers">Client headers</a>
+  <a class="sub" href="#sec-loopback">Loopback clients</a>
   <a class="sub" href="#sec-cookies">Cookies</a>
   <a class="sub" href="#sec-conns">Timeouts, connections</a>
   <a href="#api">Library reference</a>
@@ -186,6 +187,7 @@ open_mode=window</code></pre>
   <tr><td><code>-inject file.js</code></td><td>none</td><td>Add an app-specific script to every page. Repeatable. See <a href="#scripts">Adding a script</a>.</td></tr>
   <tr><td><code>-unavailable</code></td><td>generic text</td><td>Message (HTTP 502) shown while the app is not answering, e.g. during startup.</td></tr>
   <tr><td><code>-host-from-origin</code></td><td>off</td><td>For apps that reject requests whose <code>Origin</code>/<code>Referer</code> does not match the <code>Host</code> (CSRF check, e.g. qBittorrent): puts the browser's port back into <code>Host</code> on the socket. See <a href="#host-origin">Host and Origin</a>.</td></tr>
+  <tr><td><code>-loopback-peer-as ip</code></td><td>none</td><td>For apps with a "no login for localhost" or "local addresses" setting: requests from programs that connect to the TCP port through a loopback address (<code>127.0.0.1</code>, <code>::1</code>) reach the app with this client address instead, e.g. <code>192.0.2.1</code>. See <a href="#sec-loopback">Loopback clients on the TCP port</a>.</td></tr>
   <tr><td><code>-log-headers N</code></td><td>0</td><td>Debugging: log the listener, Host and request headers of the first N requests to the gateway log. Credentials are hidden: <code>Cookie</code>, <code>Authorization</code>, <code>Proxy-Authorization</code>, headers whose name contains <code>api-key</code>, <code>apikey</code>, <code>token</code>, <code>secret</code> or <code>password</code>, and query strings (path and <code>Referer</code>/<code>Origin</code>). Use it to see what the FygoOS gateway sends on the socket, then remove it.</td></tr>
   <tr><td><code>-csp off|report|enforce</code></td><td><code>off</code></td><td>Add a <a href="#sec-csp">Content-Security-Policy</a> to the app's responses, report-only or enforced.</td></tr>
   <tr><td><code>-csp-extra "directive sources"</code></td><td>none</td><td>Add sources or directives to the policy, e.g. <code>-csp-extra "worker-src 'self' blob:"</code>. Several directives can be separated by <code>;</code>. Repeatable.</td></tr>
@@ -388,7 +390,7 @@ gateway.Serve(ctx, mux, *socket, *settings)</code></pre>
 <p>The app sees every request coming from <code>127.0.0.1</code>, so headers that carry the client address must not be passed as the client sent them, or anyone could claim to be local. The proxy (<code>ReverseProxy.Rewrite</code>):</p>
 <ul>
   <li>always removes <code>Forwarded</code>, <code>X-Forwarded-For</code>, <code>X-Forwarded-Host</code>, <code>X-Forwarded-Proto</code>, <code>X-Real-IP</code> and <code>True-Client-IP</code>;</li>
-  <li>on the TCP port: sets <code>X-Forwarded-For</code> and <code>X-Real-IP</code> to the peer address and <code>X-Forwarded-Proto: http</code>, and removes <code>X-Trim-*</code> headers (FygoOS identity headers, which only the FygoOS gateway may send);</li>
+  <li>on the TCP port: sets <code>X-Forwarded-For</code> and <code>X-Real-IP</code> to the peer address (or, for programs that connect through a loopback address, to the one given with <a href="#sec-loopback"><code>-loopback-peer-as</code></a>) and <code>X-Forwarded-Proto: http</code>, and removes <code>X-Trim-*</code> headers (FygoOS identity headers, which only the FygoOS gateway may send);</li>
   <li>on the socket: keeps <code>X-Trim-*</code>, <code>X-Forwarded-For</code>, <code>X-Forwarded-Host</code>, <code>X-Forwarded-Proto</code> and <code>X-Real-IP</code> as the FygoOS gateway sent them (apps with reverse proxy support, like qBittorrent, use <code>X-Forwarded-Host</code> for their CSRF check);</li>
   <li>passes the <code>Host</code> header as the client sent it, except with <a href="#host-origin"><code>-host-from-origin</code></a> on the socket.</li>
 </ul>
@@ -401,6 +403,35 @@ gateway.Serve(ctx, mux, *socket, *settings)</code></pre>
 	}
 	proxy.ServeHTTP(w, r)
 })</code></pre>
+
+<h3 id="sec-loopback">Loopback clients on the TCP port</h3>
+<p>Some apps have a "no login for localhost" or "no login for local addresses" setting. Behind the gateway, such an app cannot tell the FygoOS window (socket) from a program on the NAS that connects to <code>127.0.0.1:&lt;port&gt;</code>: both look like a localhost client. That program then gets in without a password. If it is a reverse proxy, so do its visitors.</p>
+<p>Known cases: qBittorrent ("bypass authentication for clients on localhost", <code>WebUI\LocalHostAuth=false</code>), Radarr ("Disabled for Localhost"), and Sonarr, Radarr and Prowlarr ("Disabled for Local Addresses", which also counts private network ranges as local). In the *arr apps, API clients that use an API key are not affected.</p>
+<p>With <code>-loopback-peer-as 192.0.2.1</code>, a request that reaches the gateway's TCP port through a loopback address is never presented to the app as a localhost client:</p>
+<ul>
+  <li>TCP port, peer on a loopback address (<code>127.0.0.0/8</code>, <code>::1</code>, or IPv4-mapped such as <code>::ffff:127.0.0.1</code>), or a peer address the gateway cannot read: <code>X-Forwarded-For</code> and <code>X-Real-IP</code> are set to <code>192.0.2.1</code>, whatever the client sent in them;</li>
+  <li>TCP port, any other peer: unchanged, the app gets the peer address;</li>
+  <li>socket: unchanged.</li>
+</ul>
+<p>This only helps if the app takes the client address from the <code>X-Forwarded-For</code> or <code>X-Real-IP</code> header sent by the gateway, so the app must trust the gateway (<code>127.0.0.1</code>) as its reverse proxy: the gateway itself always connects to the app from <code>127.0.0.1</code>.</p>
+<p><strong>The address.</strong> Use one from the documentation range <code>192.0.2.0/24</code> (RFC 5737), e.g. <code>192.0.2.1</code>: it is never routed, so no real client has it. The kinds of address listed below are refused; other special ranges are not checked. The address is sent to the app in its canonical form (<code>::ffff:192.0.2.1</code> becomes <code>192.0.2.1</code>). With a refused value, the command logs one error line and exits with a non-zero status:</p>
+<ul>
+  <li>an empty value, or one that is not an IP address;</li>
+  <li>an address with a zone (<code>fe80::1%eth0</code>);</li>
+  <li>a loopback or unspecified address (<code>127.0.0.1</code>, <code>::1</code>, <code>::</code>, all of <code>0.0.0.0/8</code>);</li>
+  <li>a private or shared address (<code>192.168.0.0/16</code> and the other private ranges, <code>fc00::/7</code>, <code>100.64.0.0/10</code>);</li>
+  <li>a link-local or site-local address (<code>169.254.0.0/16</code>, <code>fe80::/10</code>, <code>fec0::/10</code>);</li>
+  <li>a multicast or broadcast address;</li>
+  <li>an IPv6 address that embeds one of these IPv4 addresses (IPv4-mapped, IPv4-compatible, NAT64 <code>64:ff9b::/96</code>, 6to4 <code>2002::/16</code>).</li>
+</ul>
+<p><strong>What it does not cover.</strong> The option protects against a reverse proxy or another well-meaning program pointed at <code>127.0.0.1:&lt;port&gt;</code>, not against a hostile program on the NAS:</p>
+<ul>
+  <li>a program can connect to the app's own port directly, without the gateway;</li>
+  <li>a program that can open the gateway's Unix socket is treated like the FygoOS window;</li>
+  <li>with external access on, a program on the NAS can connect through the NAS's LAN address, which is passed as is. A localhost-only rule still asks for a login, but a rule that covers local network addresses does not.</li>
+</ul>
+<p><strong>Side effects.</strong> All loopback clients (local programs, and every visitor of a local reverse proxy) share the one configured address, so an app that bans an address after failed logins bans them together. Local programs that relied on the localhost rule through the gateway port now need credentials.</p>
+<p>Library: <code>Proxy{..., LoopbackPeerAs: "192.0.2.1"}</code>. An empty value leaves the option off.</p>
 
 <h3 id="sec-cookies">Cookies</h3>
 <p>On the socket, <code>Set-Cookie</code> headers with <code>Path=/</code> or no path get <code>Path=&lt;prefix&gt;</code> (e.g. <code>/app/qui</code>), so the browser only sends them to this app and not to FygoOS or other apps on the same origin. Other paths are kept. The TCP port is a separate origin and is not changed.</p>
@@ -428,6 +459,7 @@ gateway.Serve(ctx, mux, *socket, *settings)</code></pre>
   <tr><td><code>Proxy.ModifyResponse</code></td><td><code>func(*http.Response) error</code>, runs after the gateway's changes (scripts, policy, cookies), so it can adjust them.</td></tr>
   <tr><td><code>Proxy.Unavailable</code></td><td>Message for HTTP 502 when the app does not answer.</td></tr>
   <tr><td><code>Proxy.HostFromOrigin</code></td><td>Socket requests: browser port added to <code>Host</code> and <code>X-Forwarded-Host</code> from <code>Origin</code>/<code>Referer</code> (<code>-host-from-origin</code>, see <a href="#host-origin">Host and Origin</a>).</td></tr>
+  <tr><td><code>Proxy.LoopbackPeerAs</code></td><td>TCP requests from a loopback address: client address given to the app in <code>X-Forwarded-For</code> and <code>X-Real-IP</code> instead of the peer address (<code>-loopback-peer-as</code>). Empty: no change. Any other value refused in <a href="#sec-loopback">Loopback clients on the TCP port</a> panics in <code>Handler</code>.</td></tr>
   <tr><td><code>Proxy.Handler() http.Handler</code></td><td>The proxy. Streams responses (<code>FlushInterval = -1</code>), passes WebSocket upgrades, handles <a href="#sec-headers">client headers</a> and <a href="#sec-cookies">cookies</a>.</td></tr>
   <tr><td><code>Script{Name, Code}</code></td><td>A JavaScript file served by the proxy.</td></tr>
   <tr><td><code>ThemeScript(storage map[string]string) string</code></td><td>The theme script, with optional localStorage defaults.</td></tr>

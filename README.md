@@ -31,6 +31,7 @@ gateway -socket "$TRIM_APPDEST/app.sock" -settings "$TRIM_PKGVAR/settings" \
 | `-csp off\|report\|enforce` | Content-Security-Policy on the app's responses: `script-src 'self'` plus hashes of the page's inline scripts, `object-src 'none'`, `base-uri 'self'`. Violations are logged. Default `off`. |
 | `-csp-extra "directive sources"` | Add to the policy, e.g. `"worker-src 'self' blob:"`. Repeatable. |
 | `-host-from-origin` | For apps whose CSRF check compares `Origin`/`Referer` with `Host` (qBittorrent): FygoOS drops its port from `Host`, so on the socket the gateway takes `host:port` from `Origin`/`Referer` when the host name matches, for `Host` and `X-Forwarded-Host`. See the docs. |
+| `-loopback-peer-as ip` | For apps with a "no login for localhost" or "local addresses" setting (qBittorrent, Sonarr, Radarr, Prowlarr): requests from programs that connect to the TCP port through a loopback address (`127.0.0.1`, `::1`) reach the app with this client address instead (use `192.0.2.1`), in `X-Forwarded-For`/`X-Real-IP`. The app must trust the gateway as its reverse proxy. See the docs for what it does not cover. |
 | `-log-headers N` | Debugging: log the headers of the first N requests, credentials and query strings hidden. |
 
 Responses are streamed (SSE) and WebSockets pass through.
@@ -39,7 +40,7 @@ Responses are streamed (SSE) and WebSockets pass through.
 
 Through the FygoOS gateway the app runs on the FygoOS origin: an XSS in the app can act as the logged-in FygoOS user. `-csp` reduces that risk; for apps showing third-party content, a separate origin (new tab on the external port, or a reverse proxy subdomain with HTTPS) is safer. The gateway also:
 
-- never passes `Forwarded`, `X-Forwarded-*`, `X-Real-IP` or `True-Client-IP` as sent; on the TCP port it sets `X-Forwarded-For`/`X-Real-IP` to the peer and removes `X-Trim-*` (FygoOS identity headers), on the socket it keeps those from FygoOS;
+- drops the `Forwarded`, `X-Forwarded-For`, `X-Forwarded-Host`, `X-Forwarded-Proto`, `X-Real-IP` and `True-Client-IP` headers sent by clients; on the TCP port it sets `X-Forwarded-For`/`X-Real-IP` to the peer (programs that connect through a loopback address: to the `-loopback-peer-as` address, if set) and removes `X-Trim-*` (FygoOS identity headers), on the socket it keeps `X-Trim-*`, `X-Forwarded-For`/`Host`/`Proto` and `X-Real-IP` from FygoOS;
 - limits cookies set for `/` on the socket to the prefix;
 - times out slow request headers (10 s) and idle connections (120 s), caps the TCP port at 512 connections, and closes every connection, WebSockets included, when the port changes or is turned off.
 
