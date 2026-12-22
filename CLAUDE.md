@@ -19,4 +19,5 @@ Go module `github.com/ValentinDoche/gateway-fygoos`, shared by the FygoOS app pa
 - Keep the command's flags backward compatible: packages pin a tag but scripts pass flags.
 - No dependencies outside the standard library.
 - `go test ./...` before each commit. Tests run on Windows too (Unix socket tests skipped there; run them in WSL with `GOOS=linux go test -c`).
+- CI (`test.yml`) runs `go vet` and `go test` on x86-64 and on a native ARM64 runner (`ubuntu-24.04-arm`) at each push; both must pass before a release tag.
 - Release = annotated tag `vX.Y.Z` pushed to GitHub, then bump each package's `src/go.mod`: `go get -tool github.com/ValentinDoche/gateway-fygoos/cmd/gateway@vX.Y.Z` (command users: qui, Sonarr) or `go get github.com/ValentinDoche/gateway-fygoos@vX.Y.Z` (library users: OpenSpeedTest). Each package's `check-upstream.yml` (`gateway` job, every 8 h) opens an issue in its repo when a newer tag exists.
