@@ -47,6 +47,28 @@ func closed(c net.Conn, wait time.Duration) bool {
 	return err == io.EOF || (err != nil && !os.IsTimeout(err))
 }
 
+// waitListening returns once addr accepts connections. It fails the test if
+// Serve, whose result is sent to done, returns first, or after 30 seconds.
+func waitListening(t *testing.T, done <-chan error, network, addr string) {
+	t.Helper()
+	// Long enough for several 5 s bind retries, if the picked port was taken meanwhile.
+	timeout := time.After(30 * time.Second)
+	for {
+		c, err := net.Dial(network, addr)
+		if err == nil {
+			c.Close()
+			return
+		}
+		select {
+		case serveErr := <-done:
+			t.Fatalf("Serve returned before listening on %s %s: %v", network, addr, serveErr)
+		case <-timeout:
+			t.Fatalf("Serve not listening on %s %s after 30 s: %v", network, addr, err)
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+}
+
 func TestTCPStopClosesHijacked(t *testing.T) {
 	ts, err := listenTCP(wsHandler(), "127.0.0.1:0")
 	if err != nil {
@@ -86,9 +108,12 @@ func TestServe(t *testing.T) {
 		}
 	})
 	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan error)
+	defer cancel()
+	done := make(chan error, 1)
 	go func() { done <- Serve(ctx, h, sock, settings) }()
-	time.Sleep(200 * time.Millisecond)
+	// The port comes last: once it is open, the socket has its final mode.
+	waitListening(t, done, "unix", sock)
+	waitListening(t, done, "tcp", "127.0.0.1:"+strconv.Itoa(port))
 
 	uc := http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		return net.Dial("unix", sock)
@@ -114,8 +139,8 @@ func TestServe(t *testing.T) {
 	}
 	io.WriteString(c, "GET /ws HTTP/1.1\r\nHost: x\r\n\r\n")
 	bufio.NewReader(c).ReadString('\n')
-	os.WriteFile(settings, nil, 0644) // port off, applied within 5 s
-	if !closed(c, 8*time.Second) {
+	os.WriteFile(settings, nil, 0644) // port off, seen within 5 s, then up to shutdownGrace
+	if !closed(c, 20*time.Second) {
 		t.Error("WebSocket still open after the port was turned off")
 	}
 	cancel()

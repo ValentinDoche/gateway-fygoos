@@ -58,6 +58,7 @@ func TestPeerUIDIsTheOneOfTheConnectingProcess(t *testing.T) {
 	}
 	sock := filepath.Join(dir, "s.sock")
 	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	done := make(chan error, 1)
 	go func() {
 		done <- Serve(ctx, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -65,19 +66,14 @@ func TestPeerUIDIsTheOneOfTheConnectingProcess(t *testing.T) {
 			fmt.Fprint(w, uid, " ", ok)
 		}), sock, filepath.Join(dir, "settings"))
 	}()
+	waitListening(t, done, "unix", sock)
 	defer func() {
 		cancel()
 		if err := <-done; err != nil {
 			t.Error(err)
 		}
 	}()
-	var got string
-	for range 50 {
-		if got, err = getPeerUID(sock); err == nil {
-			break
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+	got, err := getPeerUID(sock)
 	if want := fmt.Sprint(os.Getuid(), " true"); err != nil || got != want {
 		t.Fatalf("peer = %q %v, want %q", got, err, want)
 	}
