@@ -81,7 +81,8 @@ type Proxy struct {
 }
 
 // Handler returns the proxy handler. It streams responses (SSE) and passes
-// WebSocket upgrades.
+// WebSocket upgrades. GET and HEAD requests that carry a body are refused with
+// 400 and never reach the app.
 //
 // Forwarded, X-Forwarded-For, X-Forwarded-Host, X-Forwarded-Proto, X-Real-IP
 // and True-Client-IP are never passed on as a TCP client sent them; other
@@ -169,6 +170,12 @@ func (p Proxy) Handler() http.Handler {
 	}
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// -1 (chunked) counts as a body too.
+		if (r.Method == http.MethodGet || r.Method == http.MethodHead) && r.ContentLength != 0 {
+			w.Header().Set("Connection", "close")
+			http.Error(w, "GET and HEAD requests must not have a body.", http.StatusBadRequest)
+			return
+		}
 		path := r.URL.Path
 		if path != base && !strings.HasPrefix(path, base+"/") {
 			path = base + path

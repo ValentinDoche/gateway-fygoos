@@ -41,6 +41,7 @@ Responses are streamed (SSE) and WebSockets pass through.
 Through the FygoOS gateway the app runs on the FygoOS origin: an XSS in the app can act as the logged-in FygoOS user. `-csp` reduces that risk; for apps showing third-party content, a separate origin (new tab on the external port, or a reverse proxy subdomain with HTTPS) is safer. The gateway also:
 
 - drops the `Forwarded`, `X-Forwarded-For`, `X-Forwarded-Host`, `X-Forwarded-Proto`, `X-Real-IP` and `True-Client-IP` headers sent by clients; on the TCP port it sets `X-Forwarded-For`/`X-Real-IP` to the peer (programs that connect through a loopback address: to the `-loopback-peer-as` address, if set) and removes `X-Trim-*` (FygoOS identity headers), on the socket it keeps `X-Trim-*`, `X-Forwarded-For`/`Host`/`Proto` and `X-Real-IP` from FygoOS;
+- refuses requests whose method does not take a body (GET, HEAD) with 400 when they carry one;
 - limits cookies set for `/` on the socket to the prefix;
 - times out slow request headers (10 s) and idle connections (120 s), caps the TCP port at 512 connections, and closes every connection, WebSockets included, when the port changes or is turned off.
 

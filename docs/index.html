@@ -78,6 +78,7 @@
   <a class="sub" href="#sec-csp">Content-Security-Policy</a>
   <a class="sub" href="#sec-headers">Client headers</a>
   <a class="sub" href="#sec-loopback">Loopback clients</a>
+  <a class="sub" href="#sec-body">Request bodies</a>
   <a class="sub" href="#sec-cookies">Cookies</a>
   <a class="sub" href="#sec-conns">Timeouts, connections</a>
   <a href="#api">Library reference</a>
@@ -439,6 +440,9 @@ if !ok || uid != gatewayUID { // the UID FygoOS connects with
 </ul>
 <p><strong>Side effects.</strong> All loopback clients (local programs, and every visitor of a local reverse proxy) share the one configured address, so an app that bans an address after failed logins bans them together. Local programs that relied on the localhost rule through the gateway port now need credentials.</p>
 <p>Library: <code>Proxy{..., LoopbackPeerAs: "192.0.2.1"}</code>. An empty value leaves the option off.</p>
+
+<h3 id="sec-body">Request bodies</h3>
+<p>Requests whose method does not take a body (<code>GET</code>, <code>HEAD</code>) are refused with 400 when they carry one, on the socket and on the TCP port. A <code>GET</code> or <code>HEAD</code> sent with chunked transfer encoding is refused too, even with an empty body. <code>Content-Length: 0</code> is accepted, and other methods are passed on with their body.</p>
 
 <h3 id="sec-cookies">Cookies</h3>
 <p>On the socket, <code>Set-Cookie</code> headers with <code>Path=/</code> or no path get <code>Path=&lt;prefix&gt;</code> (e.g. <code>/app/qui</code>), so the browser only sends them to this app and not to FygoOS or other apps on the same origin. Other paths are kept. The TCP port is a separate origin and is not changed.</p>
