@@ -1,0 +1,46 @@
+name: Issue
+
+# Opens, comments, closes or reopens an issue as github-actions[bot], for Claude:
+# gh workflow run issue.yml -f action=open -f title="..." -F body=@text.md
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        type: choice
+        options: [open, comment, close, reopen]
+        required: true
+      number:
+        description: Issue number (all actions but open)
+      title:
+        description: Title (open)
+      body:
+        description: Text, in Markdown (optional to close or reopen)
+
+permissions:
+  issues: write
+
+jobs:
+  issue:
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          OWNER: ${{ github.repository_owner }}
+          ACTION: ${{ inputs.action }}
+          NUMBER: ${{ inputs.number }}
+          TITLE: ${{ inputs.title }}
+          BODY: ${{ inputs.body }}
+        run: |
+          case "$ACTION" in
+            open) [ -n "$TITLE" ] && [ -n "$BODY" ] || { echo "::error::title and body are required"; exit 1; } ;;
+            *) [[ "$NUMBER" =~ ^[0-9]+$ ]] || { echo "::error::number is required"; exit 1; } ;;
+          esac
+          [ "$ACTION" != comment ] || [ -n "$BODY" ] || { echo "::error::body is required"; exit 1; }
+          printf '%s\n\n---\n_Written by Claude._\n' "$BODY" > "$RUNNER_TEMP/body.md"
+          if [ "$ACTION" = open ]; then
+            gh issue create --title "$TITLE" --body-file "$RUNNER_TEMP/body.md" --assignee "$OWNER"
+            exit
+          fi
+          [ -z "$BODY" ] || gh issue comment "$NUMBER" --body-file "$RUNNER_TEMP/body.md"
+          [ "$ACTION" = comment ] || gh issue "$ACTION" "$NUMBER"

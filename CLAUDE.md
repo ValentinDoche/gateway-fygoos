@@ -22,6 +22,7 @@ Go module `github.com/ValentinDoche/gateway-fygoos`, shared by the FygoOS app pa
 
 ## Rules
 
+- Issues written by Claude (open, comment, close, reopen) go through `.github/workflows/issue.yml`, so that they come from `github-actions[bot]` and not from the owner: `gh workflow run issue.yml -f action=open -f title="..." -F body=@text.md`, or `-f action=comment|close|reopen -f number=N`. Never `gh issue create`, `comment` or `close` with the owner's account.
 - Generic only. App specifics go through flags (`-theme-storage`, `-inject`, `-strip-prefix`, `-csp-extra`, `-host-from-origin`, `-loopback-peer-as`) or, if a flag isn't enough, the app's own main using the library. Add a flag only when a second app needs it.
 - Keep the command's flags backward compatible: packages pin a tag but scripts pass flags.
 - No dependencies outside the standard library.
