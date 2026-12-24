@@ -64,6 +64,7 @@
   <a href="#settings">Settings file</a>
   <a href="#flags">Command flags</a>
   <a href="#prefix">Base URL and prefix</a>
+  <a href="#unavailable">Unavailable page</a>
   <a href="#theme">Theme</a>
   <a href="#scripts">Adding a script</a>
   <a class="sub" href="#scripts-flag">With -inject</a>
@@ -186,7 +187,7 @@ open_mode=window</code></pre>
   <tr><td><code>-theme</code></td><td>off</td><td>Add the <a href="#theme">theme script</a>.</td></tr>
   <tr><td><code>-theme-storage key=value</code></td><td>none</td><td>With <code>-theme</code>: set a localStorage key on first load if it is not set. Repeatable.</td></tr>
   <tr><td><code>-inject file.js</code></td><td>none</td><td>Add an app-specific script to every page. Repeatable. See <a href="#scripts">Adding a script</a>.</td></tr>
-  <tr><td><code>-unavailable</code></td><td>generic text</td><td>Message (HTTP 502) shown while the app is not answering, e.g. during startup.</td></tr>
+  <tr><td><code>-unavailable</code></td><td>generic text</td><td>Message (HTTP 502) shown while the gateway cannot connect to the app, e.g. during startup. In the browser it is a page that reloads by itself every 5 seconds until the app answers; other requests get plain text. See <a href="#unavailable">Unavailable page</a>.</td></tr>
   <tr><td><code>-host-from-origin</code></td><td>off</td><td>For apps that reject requests whose <code>Origin</code>/<code>Referer</code> does not match the <code>Host</code> (CSRF check, e.g. qBittorrent): puts the browser's port back into <code>Host</code> on the socket. See <a href="#host-origin">Host and Origin</a>.</td></tr>
   <tr><td><code>-loopback-peer-as ip</code></td><td>none</td><td>For apps with a "no login for localhost" or "local addresses" setting: requests from programs that connect to the TCP port through a loopback address (<code>127.0.0.1</code>, <code>::1</code>) reach the app with this client address instead, e.g. <code>192.0.2.1</code>. See <a href="#sec-loopback">Loopback clients on the TCP port</a>.</td></tr>
   <tr><td><code>-log-headers N</code></td><td>0</td><td>Debugging: log the listener, Host and request headers of the first N requests to the gateway log. Credentials are hidden: <code>Cookie</code>, <code>Authorization</code>, <code>Proxy-Authorization</code>, headers whose name contains <code>api-key</code>, <code>apikey</code>, <code>token</code>, <code>secret</code> or <code>password</code>, and query strings (path and <code>Referer</code>/<code>Origin</code>). Use it to see what the FygoOS gateway sends on the socket, then remove it.</td></tr>
@@ -218,6 +219,32 @@ Origin: http://192.168.1.2:5666          (POST, fetch)</code></pre>
 <p><strong>Security.</strong> The app's CSRF check keeps working against other sites: a request from <code>http://evil.example:5666</code> has another host name, so nothing is changed and the app still refuses it. The one difference: a page served on another port of the same NAS (<code>http://192.168.1.2:8080</code>) now passes the check. Such pages are already same-site with FygoOS for cookies, and FygoOS windows already share one origin (see <a href="#sec-origin">Shared origin</a>), so this adds little. Do not turn off the app's own CSRF protection instead: with a login-free window, it is what stops another site from driving the app through the FygoOS session.</p>
 <p><strong>When to use it.</strong> Assets or API calls fail in the FygoOS window with 401/403 while the page itself loads, and the app works on the external port. Check with <code>-log-headers 30</code>: <code>Host</code> without the port and a <code>Referer</code> with it. Apps with a base URL and no such check (the *arr apps, qui) do not need it.</p>
 <p>Library: <code>Proxy{..., HostFromOrigin: true}</code>.</p>
+
+<h2 id="unavailable">Unavailable page</h2>
+<p>When the gateway cannot connect to the app (it is starting, restarting or stopped), it answers with status 502 and the <code>-unavailable</code> message. A page opened in the browser gets it as a small HTML page: the message, then "This page reloads by itself." It reloads every 5 seconds until the app answers, and keeps the address, query included.</p>
+<table>
+  <tr><th>Request</th><th>Answer (502)</th></tr>
+  <tr><td>Page navigation (conditions below), when the gateway could not connect to the app</td><td>The page</td></tr>
+  <tr><td>Any other request: API clients, <code>curl</code> (unless it sends <code>Accept: text/html</code>), assets, <code>HEAD</code>, <code>POST</code></td><td>The message as plain text</td></tr>
+  <tr><td>Any request, when the 502 comes after the app received it, a <a href="#hook-response">hook</a> error included</td><td>The message as plain text. The page's automatic reload never repeats a request the app already got.</td></tr>
+</table>
+<p>The page is sent only when all of these are true:</p>
+<ul>
+  <li>the gateway had no connection to the app for this request (if the app stops while answering on a kept connection, the answer is the plain text);</li>
+  <li>the method is <code>GET</code> and <code>Accept</code> contains <code>text/html</code>;</li>
+  <li>there is no <code>Upgrade</code> header (WebSocket) and no <code>X-Requested-With</code> header;</li>
+  <li><code>Sec-Fetch-Mode</code> is absent or <code>navigate</code>;</li>
+  <li><code>Sec-Fetch-Dest</code> is absent, <code>document</code>, <code>iframe</code> or <code>frame</code>.</li>
+</ul>
+<p>Browsers send the <code>Sec-Fetch-*</code> headers only over HTTPS or to localhost. Over plain HTTP, a fetch from the app's own code that accepts <code>text/html</code> and sends no <code>X-Requested-With</code> gets the page too, still with status 502.</p>
+<ul>
+  <li><strong>Message.</strong> It is escaped, so HTML in it shows as text. It does not need to tell the user to reload: "Sonarr is starting." is enough. Without a message, the page says "The app is starting." and the plain text says "The app is starting, try again in a few seconds."</li>
+  <li><strong>Reload.</strong> A small script reloads the page. In a browser without scripts, an HTML refresh does it.</li>
+  <li><strong>Headers.</strong> The page is sent with <code>Cache-Control: no-store</code> and <code>Retry-After: 5</code>. The plain text answer has neither.</li>
+  <li><strong>Policy.</strong> The page has its own strict Content-Security-Policy: only its own constant script and style are allowed, each by its hash, and no external resource. The <a href="#sec-csp"><code>-csp</code></a> policy and the <a href="#scripts">injected scripts</a> do not apply to it.</li>
+  <li><strong>Colours.</strong> Light or dark follows the system setting, not the FygoOS theme: the <a href="#theme">theme script</a> does not run on this page.</li>
+</ul>
+<p><strong>Limits.</strong> An app that accepts connections but never answers shows no page: the browser keeps waiting. While a window stays open on a stopped app, it sends one request every 5 seconds.</p>
 
 <h2 id="theme">Theme</h2>
 <p>FygoOS sets <code>theme-mode="dark"</code> on its <code>&lt;body&gt;</code> in dark mode. Through the gateway, the app window has the same origin as FygoOS, so a script inside it can read <code>window.parent.document.body</code>.</p>
@@ -298,7 +325,7 @@ go get github.com/ValentinDoche/gateway-fygoos@v1.0.0
 # build.sh: go build ... -o ../package/app/bin/gateway-$arch .</code></pre>
 
 <h3 id="hook-response">Hook responses: ModifyResponse</h3>
-<p><code>Proxy.ModifyResponse</code> runs on every response from the app, after script injection. Change headers, status or body. Return an error to answer 502.</p>
+<p><code>Proxy.ModifyResponse</code> runs on every response from the app, after script injection. Change headers, status or body. Return an error to answer 502 with the <code>Unavailable</code> message: that answer is always plain text, never the <a href="#unavailable">page that reloads</a>, because the app already received the request.</p>
 <pre><code>p.ModifyResponse = func(resp *http.Response) error {
 	// Let FygoOS frame the app even if it sends X-Frame-Options.
 	resp.Header.Del("X-Frame-Options")
@@ -469,7 +496,7 @@ if !ok || uid != gatewayUID { // the UID FygoOS connects with
   <tr><td><code>Proxy.CSP</code></td><td><code>CSPMode</code>: <code>CSPOff</code> (or empty), <code>CSPReport</code>, <code>CSPEnforce</code>. Any other value panics in <code>Handler</code>. See <a href="#sec-csp">Content-Security-Policy</a>.</td></tr>
   <tr><td><code>Proxy.CSPExtra</code></td><td><code>[]string</code>, directives added to the policy.</td></tr>
   <tr><td><code>Proxy.ModifyResponse</code></td><td><code>func(*http.Response) error</code>, runs after the gateway's changes (scripts, policy, cookies), so it can adjust them.</td></tr>
-  <tr><td><code>Proxy.Unavailable</code></td><td>Message for HTTP 502 when the app does not answer.</td></tr>
+  <tr><td><code>Proxy.Unavailable</code></td><td>Message for HTTP 502 when the app does not answer (<code>-unavailable</code>). Empty: a generic text. Page navigations get it as a page that reloads by itself when the gateway cannot connect to the app, other requests and errors as plain text. See <a href="#unavailable">Unavailable page</a>.</td></tr>
   <tr><td><code>Proxy.HostFromOrigin</code></td><td>Socket requests: browser port added to <code>Host</code> and <code>X-Forwarded-Host</code> from <code>Origin</code>/<code>Referer</code> (<code>-host-from-origin</code>, see <a href="#host-origin">Host and Origin</a>).</td></tr>
   <tr><td><code>Proxy.LoopbackPeerAs</code></td><td>TCP requests from a loopback address: client address given to the app in <code>X-Forwarded-For</code> and <code>X-Real-IP</code> instead of the peer address (<code>-loopback-peer-as</code>). Empty: no change. Any other value refused in <a href="#sec-loopback">Loopback clients on the TCP port</a> panics in <code>Handler</code>.</td></tr>
   <tr><td><code>Proxy.Handler() http.Handler</code></td><td>The proxy. Streams responses (<code>FlushInterval = -1</code>), passes WebSocket upgrades, handles <a href="#sec-headers">client headers</a> and <a href="#sec-cookies">cookies</a>.</td></tr>
@@ -486,19 +513,19 @@ if !ok || uid != gatewayUID { // the UID FygoOS connects with
 <pre><code>gateway-$(arch) -socket "$TRIM_APPDEST/app.sock" -settings "$TRIM_PKGVAR/settings" \
   -target 127.0.0.1:47476 -prefix /app/qui \
   -csp enforce -theme -theme-storage theme=system \
-  -unavailable "qui is starting, try again in a few seconds."</code></pre>
+  -unavailable "qui is starting."</code></pre>
 <h3>Sonarr</h3>
 <p>Sonarr's default theme is <em>Auto</em>, which uses <code>matchMedia</code>; live updates use WebSockets (SignalR); its series search runs in a worker created from a <code>blob:</code> URL:</p>
 <pre><code>gateway -socket "$TRIM_APPDEST/app.sock" -settings "$TRIM_PKGVAR/settings" \
   -target 127.0.0.1:48989 -prefix /app/sonarr \
   -csp enforce -csp-extra "worker-src 'self' blob:" \
-  -theme -unavailable "Sonarr is starting, try again in a few seconds."</code></pre>
+  -theme -unavailable "Sonarr is starting."</code></pre>
 <h3>qBittorrent</h3>
 <p>No base URL setting, relative links only; its CSRF check compares <code>Origin</code>/<code>Referer</code> with the host (reverse proxy support on: <code>X-Forwarded-Host</code>); its Web UI takes <code>window.parent</code> for its own main window, fixed by a small injected script; inline scripts in its fragments rule out the gateway CSP:</p>
 <pre><code>gateway-$(arch) -socket "$TRIM_APPDEST/app.sock" -settings "$TRIM_PKGVAR/settings" \
   -target 127.0.0.1:48080 -prefix /app/qbittorrent-nox -strip-prefix \
   -host-from-origin -theme -inject "$TRIM_APPDEST/scripts/fygoos.js" \
-  -unavailable "qBittorrent is starting, try again in a few seconds."</code></pre>
+  -unavailable "qBittorrent is starting."</code></pre>
 <h3>OpenSpeedTest</h3>
 <p>Own Go server (static files, download and upload tests) wrapped in <code>gateway.Serve</code>. Its theme script is specific to OpenSpeedTest's dark mode stylesheet, so it is part of its server, not of the gateway.</p>
 
@@ -507,7 +534,7 @@ if !ok || uid != gatewayUID { // the UID FygoOS connects with
   <tr><th>Symptom</th><th>Check</th></tr>
   <tr><td>Window is blank or shows FygoOS's 404</td><td><code>gatewayPrefix</code> = <code>-prefix</code>; socket exists (<code>ls -l $TRIM_APPDEST/app.sock</code>); <code>gateway.log</code> in <code>$TRIM_PKGVAR</code>.</td></tr>
   <tr><td>Page loads, assets 404</td><td>App base URL not set to the prefix. Set it, or use <code>-strip-prefix</code> with relative links.</td></tr>
-  <tr><td>"The app is starting"</td><td>App not listening on <code>-target</code> yet. <code>ss -ltn | grep &lt;port&gt;</code>, app log.</td></tr>
+  <tr><td>"The app is starting" or the <code>-unavailable</code> message stays, the page keeps reloading</td><td>App not listening on <code>-target</code>. <code>ss -ltn | grep &lt;port&gt;</code>, app log.</td></tr>
   <tr><td>Port not reachable from the LAN</td><td><code>port_access=true</code> in the settings file; <code>ss -ltn</code> should show <code>*:&lt;port&gt;</code>, not <code>127.0.0.1:&lt;port&gt;</code>; "cannot listen" in <code>gateway.log</code> means the port is taken.</td></tr>
   <tr><td>Theme does not follow FygoOS</td><td>App theme on auto/system; page fetched through the gateway (script tag after <code>&lt;head&gt;</code>); app uses <code>matchMedia</code>, otherwise use <code>-inject</code>.</td></tr>
   <tr><td>Part of the app broken with <code>-csp enforce</code></td><td><code>csp enforce:</code> lines in <code>gateway.log</code> or the browser console name the blocked directive; allow what is needed with <code>-csp-extra</code>, or use <code>-csp report</code>.</td></tr>
@@ -517,6 +544,7 @@ if !ok || uid != gatewayUID { // the UID FygoOS connects with
 <p>Test without FygoOS:</p>
 <pre><code>curl -s --unix-socket "$TRIM_APPDEST/app.sock" -H 'Accept: text/html' http://x/app/myapp/ | head
 curl -s http://127.0.0.1:&lt;port&gt;/app/myapp/__fygoos/theme.js | head</code></pre>
+<p>The first command returns the start of the app's page, with the gateway's script tags after <code>&lt;head&gt;</code>. If the gateway cannot connect to the app, it returns the <a href="#unavailable">unavailable page</a> as HTML, because it sends <code>Accept: text/html</code>; without that header, the message comes as plain text. The second one returns the theme script (with <code>-theme</code>), even when the app is stopped.</p>
 
 <h2 id="release">Versions</h2>
 <p>Releases are Git tags (<code>vX.Y.Z</code>). Packages pin one in <code>src/go.mod</code>; update with:</p>

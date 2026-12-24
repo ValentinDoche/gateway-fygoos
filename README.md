@@ -27,7 +27,7 @@ gateway -socket "$TRIM_APPDEST/app.sock" -settings "$TRIM_PKGVAR/settings" \
 | `-theme` | Make the app's auto/system theme follow the FygoOS theme, live. |
 | `-theme-storage key=value` | With `-theme`: localStorage default for apps that keep the theme mode there (qui: `theme=system`). Repeatable. |
 | `-inject file.js` | Load an app-specific script first in every page. Repeatable. |
-| `-unavailable` | Message shown while the app is not answering. |
+| `-unavailable` | Message (HTTP 502) shown while the gateway cannot connect to the app. A page opened in the browser shows it and reloads by itself every 5 seconds until the app answers; other requests get plain text. |
 | `-csp off\|report\|enforce` | Content-Security-Policy on the app's responses: `script-src 'self'` plus hashes of the page's inline scripts, `object-src 'none'`, `base-uri 'self'`. Violations are logged. Default `off`. |
 | `-csp-extra "directive sources"` | Add to the policy, e.g. `"worker-src 'self' blob:"`. Repeatable. |
 | `-host-from-origin` | For apps whose CSRF check compares `Origin`/`Referer` with `Host` (qBittorrent): FygoOS drops its port from `Host`, so on the socket the gateway takes `host:port` from `Origin`/`Referer` when the host name matches, for `Host` and `X-Forwarded-Host`. See the docs. |

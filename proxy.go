@@ -3,6 +3,7 @@ package gateway
 import (
 	"bytes"
 	"compress/gzip"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -48,7 +49,11 @@ type Proxy struct {
 	// cookies). Hook for app specifics.
 	ModifyResponse func(*http.Response) error
 
-	// Unavailable is the message shown while the app is not answering.
+	// Unavailable is the message shown while the app is not answering, with
+	// status 502. A browser that loads a page while the gateway cannot connect
+	// to the app gets it in an HTML page that reloads by itself every 5
+	// seconds; other requests and other errors get it as plain text. Empty: a
+	// generic text.
 	Unavailable string
 
 	// HostFromOrigin fixes the Host of socket requests for apps that compare
@@ -107,6 +112,7 @@ func (p Proxy) Handler() http.Handler {
 	if msg == "" {
 		msg = "The app is starting, try again in a few seconds."
 	}
+	page := unavailablePage(p.Unavailable)
 	reportPath := base + "/__fygoos/csp-report"
 	var csp *cspPolicy
 	switch p.CSP {
@@ -137,6 +143,10 @@ func (p Proxy) Handler() http.Handler {
 		},
 		FlushInterval: -1,
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+			if wantsUnavailablePage(r, err) {
+				serveUnavailablePage(w, page)
+				return
+			}
 			http.Error(w, msg, http.StatusBadGateway)
 		},
 		ModifyResponse: func(resp *http.Response) error {
@@ -163,7 +173,10 @@ func (p Proxy) Handler() http.Handler {
 				scopeCookies(resp.Header, base)
 			}
 			if p.ModifyResponse != nil {
-				return p.ModifyResponse(resp)
+				if err := p.ModifyResponse(resp); err != nil {
+					// %v, not %w: a hook's own failed connection is not the app's.
+					return fmt.Errorf("ModifyResponse: %v", err)
+				}
 			}
 			return nil
 		},
@@ -206,7 +219,7 @@ func (p Proxy) Handler() http.Handler {
 				r.Header.Set("Accept-Encoding", "gzip")
 			}
 		}
-		rp.ServeHTTP(w, r)
+		rp.ServeHTTP(w, markNavigation(r))
 	})
 }
 

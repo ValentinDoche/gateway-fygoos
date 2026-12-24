@@ -42,7 +42,7 @@ func newOptions(fs *flag.FlagSet) *options {
 		prefix:   fs.String("prefix", "", "gateway prefix, e.g. /app/qui"),
 		strip:    fs.Bool("strip-prefix", false, "forward paths without the prefix (app has no base URL setting)"),
 		theme:    fs.Bool("theme", false, "make the app's auto theme follow FygoOS"),
-		message:  fs.String("unavailable", "", "message shown while the app is not answering"),
+		message:  fs.String("unavailable", "", "message shown while the app is not answering; browsers get a page that reloads by itself"),
 		csp:      fs.String("csp", "off", "Content-Security-Policy: off, report or enforce"),
 		fromOrig: fs.Bool("host-from-origin", false, "socket: add the browser's port to Host from Origin/Referer (apps with a Host vs Origin CSRF check)"),
 	}
