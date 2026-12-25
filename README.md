@@ -24,6 +24,8 @@ gateway -socket "$TRIM_APPDEST/app.sock" -settings "$TRIM_PKGVAR/settings" \
 | `-target` | Where the app listens, on localhost. |
 | `-prefix` | Gateway prefix (`gatewayPrefix`). The app should use it as its base URL; requests without it (external port) get it added. |
 | `-strip-prefix` | For apps without a base URL setting: forward paths without the prefix. |
+| `-hide-prefix` | For apps with base URL = prefix: on the TCP port, a request without the prefix gets an answer without it, so the address stays `http://<NAS>:<port>/`. Not with `-strip-prefix`. |
+| `-hide-prefix-in path` | With `-hide-prefix`: pattern for a script or JSON file that holds the base URL, without the prefix, e.g. `/initialize.json` or `"/assets/*.js"`. Repeatable. |
 | `-theme` | Make the app's auto/system theme follow the FygoOS theme, live. |
 | `-theme-storage key=value` | With `-theme`: localStorage default for apps that keep the theme mode there (qui: `theme=system`). Repeatable. |
 | `-inject file.js` | Load an app-specific script first in every page. Repeatable. |
@@ -35,6 +37,12 @@ gateway -socket "$TRIM_APPDEST/app.sock" -settings "$TRIM_PKGVAR/settings" \
 | `-log-headers N` | Debugging: log the headers of the first N requests, credentials and query strings hidden. |
 
 Responses are streamed (SSE) and WebSockets pass through.
+
+With `-hide-prefix`, the gateway removes the prefix from redirects, cookie paths, HTML pages (not the values of their form fields) and the files named with `-hide-prefix-in`. Other answers keep it, and prefixed addresses still work on the port. The package must also set the `url` of its new-tab desktop entry to `/`.
+
+Requests with the prefix and the FygoOS window are answered as before, with one exception: when the app deletes a cookie whose path is the prefix or below it, as many apps do to sign out, the gateway deletes it both with and without the prefix.
+
+The cost: the app's login cookie is set on `/`, and cookies ignore ports, so the browser also sends it to the other services on the same host name. Two apps with the same cookie name overwrite each other's cookie. An app that sends its own Content-Security-Policy with script hashes may not fit. See the [docs](https://htmlpreview.github.io/?https://github.com/ValentinDoche/gateway-fygoos/blob/main/docs/index.html#hide-prefix) for the limits.
 
 ## Security
 
@@ -52,7 +60,7 @@ Details: [docs/index.html](https://htmlpreview.github.io/?https://github.com/Val
 For apps with special needs, import `github.com/ValentinDoche/gateway-fygoos`:
 
 - `gateway.Serve(ctx, handler, socket, settings)`: socket + port handling around any handler (OpenSpeedTest uses it with its own server). `gateway.FromSocket(r)` tells which listener a request came from, `gateway.PeerUID(r)` which local user connected to the socket.
-- `gateway.Proxy{...}.Handler()`: the proxy, with `Scripts`, `CSP`/`CSPExtra` and a `ModifyResponse` hook.
+- `gateway.Proxy{...}.Handler()`: the proxy, with `Scripts`, `CSP`/`CSPExtra`, `HidePrefix`/`HidePrefixIn` and a `ModifyResponse` hook.
 - `gateway.ThemeScript(storage)`: the theme script.
 
 ## Use in a package

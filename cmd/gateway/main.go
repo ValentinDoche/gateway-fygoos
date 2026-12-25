@@ -14,6 +14,7 @@ import (
 
 	gateway "github.com/ValentinDoche/gateway-fygoos"
 	"github.com/ValentinDoche/gateway-fygoos/internal/clientaddr"
+	"github.com/ValentinDoche/gateway-fygoos/internal/hidepath"
 )
 
 type list []string
@@ -26,6 +27,8 @@ type options struct {
 	socket, settings       *string
 	target, prefix         *string
 	strip, theme, fromOrig *bool
+	hide                   *bool
+	hideIn                 list
 	message, csp           *string
 	logHeaders             *int
 	cspExtra               list
@@ -46,6 +49,8 @@ func newOptions(fs *flag.FlagSet) *options {
 		csp:      fs.String("csp", "off", "Content-Security-Policy: off, report or enforce"),
 		fromOrig: fs.Bool("host-from-origin", false, "socket: add the browser's port to Host from Origin/Referer (apps with a Host vs Origin CSRF check)"),
 	}
+	o.hide = fs.Bool("hide-prefix", false, "TCP port: requests without the prefix get answers without it (app with base URL = prefix)")
+	fs.Var(&o.hideIn, "hide-prefix-in", "with -hide-prefix: `path` pattern, without the prefix, of a script or JSON file that holds the base URL, e.g. \"/assets/*.js\" (repeatable)")
 	fs.Var(&o.storage, "theme-storage", "key=value: localStorage default set with -theme (repeatable)")
 	fs.Var(&o.inject, "inject", "JavaScript file loaded first in every page (repeatable)")
 	fs.Var(&o.cspExtra, "csp-extra", "directive added to the policy, e.g. \"script-src 'unsafe-eval'\" (repeatable)")
@@ -66,6 +71,18 @@ func (o *options) proxy() (gateway.Proxy, error) {
 		return none, errors.New("-target and -prefix are required")
 	}
 
+	if *o.hide && *o.strip {
+		return none, errors.New("-hide-prefix and -strip-prefix cannot be used together")
+	}
+	if len(o.hideIn) > 0 && !*o.hide {
+		return none, errors.New("-hide-prefix-in needs -hide-prefix")
+	}
+	for _, pattern := range o.hideIn {
+		if err := hidepath.Check(*o.prefix, pattern); err != nil {
+			return none, fmt.Errorf("-hide-prefix-in %q: %w", pattern, err)
+		}
+	}
+
 	mode := gateway.CSPMode(*o.csp)
 	switch mode {
 	case gateway.CSPOff, gateway.CSPReport, gateway.CSPEnforce:
@@ -73,7 +90,7 @@ func (o *options) proxy() (gateway.Proxy, error) {
 		return none, fmt.Errorf("-csp %q: want off, report or enforce", *o.csp)
 	}
 
-	p := gateway.Proxy{Target: *o.target, Prefix: *o.prefix, StripPrefix: *o.strip, Unavailable: *o.message, CSP: mode, CSPExtra: o.cspExtra, HostFromOrigin: *o.fromOrig}
+	p := gateway.Proxy{Target: *o.target, Prefix: *o.prefix, StripPrefix: *o.strip, Unavailable: *o.message, CSP: mode, CSPExtra: o.cspExtra, HostFromOrigin: *o.fromOrig, HidePrefix: *o.hide, HidePrefixIn: o.hideIn}
 	if o.peerAs != nil {
 		if _, err := clientaddr.Parse(*o.peerAs); err != nil {
 			return none, fmt.Errorf("-loopback-peer-as %q: %w", *o.peerAs, err)

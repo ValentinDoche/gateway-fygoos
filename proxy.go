@@ -34,6 +34,57 @@ type Proxy struct {
 	// base URL = Prefix.
 	StripPrefix bool
 
+	// HidePrefix keeps the prefix out of the browser's address bar on the TCP
+	// port, for an app that runs with base URL = Prefix: a request that comes
+	// without the prefix gets an answer without it. Requests with the prefix,
+	// and all socket requests, are answered as without this option, except when
+	// the app deletes a cookie (see below). In the answers without the prefix
+	// it changes:
+	//   - Location and Refresh: paths, and URLs on the request's own host. The
+	//     prefix alone becomes "/", except in the answer to "/", where the
+	//     browser would loop;
+	//   - Set-Cookie: a Path that is exactly the prefix becomes "/", so the
+	//     browser sends the cookie to all the ports of the same host name. A
+	//     cookie with a Path below the prefix is sent twice, with and without
+	//     the prefix;
+	//   - HTML pages, except value attributes and the text of a <textarea>
+	//     or <option>, and the bodies named by HidePrefixIn.
+	//
+	// When the app deletes a cookie whose Path is the prefix or below it, as it
+	// does to sign out, every answer, with or without the prefix or on the
+	// socket, deletes it both with and without the prefix: the browser may have
+	// it from either address. A cookie of the same name and Path that another
+	// service on the same host name set is deleted too. Nothing is added to a
+	// deletion with another Path or none, such as "/".
+	//
+	// URLs in other bodies (API answers) and headers (Link, Content-Location)
+	// keep the prefix, which works too, and so does the body of a partial answer
+	// (206) or of an event stream.
+	//
+	// A body to change is read whole before it is sent. The prefix stays in one
+	// that is over 16 MiB uncompressed, or over 17 MiB as received if it is
+	// gzipped: no more than that is read in memory, and the rest is streamed.
+	// This does not bound HTML pages when Scripts or CSP are set: the gateway
+	// then reads them whole, whatever their size, with or without this option.
+	//
+	// If-None-Match and If-Modified-Since are not passed to the app when the
+	// path is named by HidePrefixIn or the request accepts text/html, and a
+	// changed answer has no ETag, Last-Modified or Accept-Ranges.
+	//
+	// Handler panics if StripPrefix is also set.
+	HidePrefix bool
+
+	// HidePrefixIn names other bodies that HidePrefix changes, for apps that
+	// give their base URL to the browser in a script or a JSON file, e.g.
+	// "/initialize.json" or "/assets/*.js". The patterns are those of
+	// [path.Match], for the request path without the prefix. A script that a
+	// page loads with an integrity attribute must not be named here. Range and
+	// If-Range are not passed to the app for these paths.
+	//
+	// Handler panics if HidePrefix is not set, or if a pattern is malformed,
+	// does not start with "/" or starts with the prefix.
+	HidePrefixIn []string
+
 	Scripts []Script
 
 	// CSP adds a Content-Security-Policy to the app's responses: CSPReport
@@ -130,6 +181,7 @@ func (p Proxy) Handler() http.Handler {
 		}
 	}
 	rewriteHTML := len(tags) > 0 || csp != nil
+	hider := newPrefixHider(p, base)
 
 	target := &url.URL{Scheme: "http", Host: p.Target}
 	rp := &httputil.ReverseProxy{
@@ -151,10 +203,14 @@ func (p Proxy) Handler() http.Handler {
 		},
 		ModifyResponse: func(resp *http.Response) error {
 			var hashes []string
+			hid := hidden(resp.Request)
 			if rewriteHTML && isHTML(resp) {
 				b, err := readBody(resp)
 				if err != nil {
 					return err
+				}
+				if hid != nil {
+					b = hider.page(resp, hid, b)
 				}
 				if len(tags) > 0 {
 					b = injectTags(b, tags)
@@ -165,12 +221,25 @@ func (p Proxy) Handler() http.Handler {
 				resp.Body = io.NopCloser(bytes.NewReader(b))
 				resp.ContentLength = int64(len(b))
 				resp.Header.Set("Content-Length", strconv.Itoa(len(b)))
+			} else if hid != nil {
+				if err := hider.body(resp, hid); err != nil {
+					return err
+				}
 			}
 			if csp != nil {
 				csp.apply(resp.Header, hashes)
 			}
+			var extra []string
+			if hider != nil && hid == nil {
+				extra = hider.deletions(resp.Header)
+			}
 			if base != "" && FromSocket(resp.Request) {
 				scopeCookies(resp.Header, base)
+			}
+			if hid != nil {
+				hider.headers(resp, hid)
+			} else if hider != nil {
+				addDeletions(resp.Header, extra)
 			}
 			if p.ModifyResponse != nil {
 				if err := p.ModifyResponse(resp); err != nil {
@@ -190,7 +259,8 @@ func (p Proxy) Handler() http.Handler {
 			return
 		}
 		path := r.URL.Path
-		if path != base && !strings.HasPrefix(path, base+"/") {
+		bare := path != base && !strings.HasPrefix(path, base+"/")
+		if bare {
 			path = base + path
 		}
 		if code, ok := scripts[path]; ok {
@@ -209,10 +279,14 @@ func (p Proxy) Handler() http.Handler {
 				path = "/"
 			}
 		}
+		hide := hider != nil && bare && !FromSocket(r)
+		if hide {
+			r = hider.mark(r, r.URL.Path)
+		}
 		r.URL.Path, r.URL.RawPath = path, ""
 		// HTML must come uncompressed or gzipped so it can be changed. Pages
 		// can be fetched without text/html in Accept (service workers).
-		if rewriteHTML {
+		if rewriteHTML || hide {
 			if strings.Contains(r.Header.Get("Accept"), "text/html") || !acceptsGzip(r.Header.Get("Accept-Encoding")) {
 				r.Header.Del("Accept-Encoding") // the transport decompresses
 			} else {

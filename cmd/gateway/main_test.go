@@ -57,3 +57,27 @@ func handlerAccepts(v string) (ok bool) {
 	gateway.Proxy{Prefix: "/app/x", LoopbackPeerAs: v}.Handler()
 	return
 }
+
+func TestHidePrefixFlags(t *testing.T) {
+	if p, err := parse(t); err != nil || p.HidePrefix || p.HidePrefixIn != nil {
+		t.Errorf("no flag: %v, %q, %v", p.HidePrefix, p.HidePrefixIn, err)
+	}
+	p, err := parse(t, "-hide-prefix", "-hide-prefix-in", "/initialize.json", "-hide-prefix-in", "/assets/*.js")
+	if err != nil || !p.HidePrefix || strings.Join(p.HidePrefixIn, " ") != "/initialize.json /assets/*.js" {
+		t.Errorf("flags: %v, %q, %v", p.HidePrefix, p.HidePrefixIn, err)
+	}
+	for _, c := range []struct {
+		want string
+		args []string
+	}{
+		{"-strip-prefix", []string{"-hide-prefix", "-strip-prefix"}},
+		{"-hide-prefix-in needs", []string{"-hide-prefix-in", "/a.js"}},
+		{`-hide-prefix-in ""`, []string{"-hide-prefix", "-hide-prefix-in", ""}},
+		{`-hide-prefix-in "/a["`, []string{"-hide-prefix", "-hide-prefix-in", "/a["}},
+		{`-hide-prefix-in "/app/x/a.js"`, []string{"-hide-prefix", "-hide-prefix-in", "/app/x/a.js"}},
+	} {
+		if _, err := parse(t, c.args...); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%q: error %v, want one with %q", c.args, err, c.want)
+		}
+	}
+}
