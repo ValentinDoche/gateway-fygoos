@@ -54,6 +54,37 @@ func newPrefixHider(p Proxy, base string) *prefixHider {
 	return &prefixHider{base: base, segs: strings.Split(strings.TrimPrefix(base, "/"), "/"), named: p.HidePrefixIn}
 }
 
+// firstCookies keeps only the first cookie of each name, over all the Cookie
+// lines. Names are compared as they are, case included. Parts without a name are
+// kept, and so are the text and the order of what stays. Without a repeated name
+// it changes nothing.
+func firstCookies(h http.Header) {
+	seen := map[string]bool{}
+	repeated := false
+	var lines []string
+	for _, line := range h["Cookie"] {
+		var kept []string
+		for _, part := range strings.Split(line, ";") {
+			name, _, ok := strings.Cut(part, "=")
+			name = strings.Trim(name, " \t")
+			if ok && name != "" {
+				if seen[name] {
+					repeated = true
+					continue
+				}
+				seen[name] = true
+			}
+			kept = append(kept, part)
+		}
+		if line = strings.Trim(strings.Join(kept, ";"), " \t"); line != "" {
+			lines = append(lines, line)
+		}
+	}
+	if repeated {
+		h["Cookie"] = lines
+	}
+}
+
 type hiddenKey struct{}
 
 // hiddenRequest is in the context of a request whose answer must not show the

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
@@ -29,7 +30,7 @@ func hideApp(t *testing.T) string {
 	const js = `const u="/app/x/api";`
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
-		for _, k := range []string{"Range", "If-Range", "If-None-Match", "If-Modified-Since", "Accept-Encoding"} {
+		for _, k := range []string{"Range", "If-Range", "If-None-Match", "If-Modified-Since", "Accept-Encoding", "Cookie"} {
 			if v := r.Header.Get(k); v != "" {
 				h.Set("X-Got-"+k, v)
 			}
@@ -91,7 +92,8 @@ func hideGet(path string, headers ...string) *http.Request {
 }
 
 // Answers with the prefix, and those of the socket, are the same as without the
-// option as long as the app deletes no cookie.
+// option, as long as the app deletes no cookie and, on the socket, the request
+// has no repeated cookie name (see TestHidePrefixFirstCookie).
 func TestHidePrefixUnchanged(t *testing.T) {
 	target := hideApp(t)
 	for _, extras := range []bool{false, true} {
@@ -111,13 +113,215 @@ func TestHidePrefixUnchanged(t *testing.T) {
 		}
 		for _, path := range []string{"/", "/gzip", "/initialize.json", "/assets/a.js", "/login", "/file", "/api"} {
 			for _, accept := range []string{"*/*", "text/html"} {
-				h := []string{"Accept", accept, "Accept-Encoding", "gzip, br", "Range", "bytes=2-4", "If-None-Match", `"0"`}
+				h := []string{"Accept", accept, "Accept-Encoding", "gzip, br", "Range", "bytes=2-4", "If-None-Match", `"0"`, "Cookie", "a=1;A=2;  b=3"}
 				same("prefix "+path, hideGet("/app/x"+path, h...), hideGet("/app/x"+path, h...))
 				same("socket "+path, onSocket(hideGet("/app/x"+path, h...)), onSocket(hideGet("/app/x"+path, h...)))
 				same("socket, no prefix "+path, onSocket(hideGet(path, h...)), onSocket(hideGet(path, h...)))
 			}
 		}
 	}
+}
+
+func TestFirstCookies(t *testing.T) {
+	for _, c := range []struct{ in, want []string }{
+		{nil, nil},
+		{[]string{"s=window; s=short"}, []string{"s=window"}},
+		{[]string{"s=short; s=window"}, []string{"s=short"}},
+		{[]string{"s=1; a=1; s=2; b=2; s=3"}, []string{"s=1; a=1; b=2"}},
+		{[]string{"s=1; s=1"}, []string{"s=1"}},
+		{[]string{"s=1; a=1", "s=2; b=2", "c=3; a=4"}, []string{"s=1; a=1", "b=2", "c=3"}},
+		{[]string{"s=1", "s=2", "a=1"}, []string{"s=1", "a=1"}},
+		{[]string{"s=1", "s=2;"}, []string{"s=1"}},
+		{[]string{`s="a b"==;a=%20,x ;  b=;s=2;c = 1 `}, []string{`s="a b"==;a=%20,x ;  b=;c = 1`}},
+		{[]string{"s =1;s=2;\ts=3"}, []string{"s =1"}},
+		{[]string{"x; x; =1; =2; ; s=1; s=2; x"}, []string{"x; x; =1; =2; ; s=1; x"}},
+		// No repeated name: nothing changes.
+		{[]string{"S=1; s=2"}, []string{"S=1; s=2"}},
+		{[]string{" a=1;b=2 ;  c;; =; ", "", "d=1;"}, []string{" a=1;b=2 ;  c;; =; ", "", "d=1;"}},
+	} {
+		h := http.Header{"Other": {"s=1; s=1"}}
+		want := h.Clone()
+		if c.in != nil {
+			h["Cookie"], want["Cookie"] = append([]string{}, c.in...), c.want
+		}
+		firstCookies(h)
+		if !reflect.DeepEqual(h, want) {
+			t.Errorf("%q: got %q, want %q", c.in, h["Cookie"], c.want)
+		}
+	}
+}
+
+// The app gets the Cookie lines as sent, except on the socket with the option.
+func TestHidePrefixFirstCookie(t *testing.T) {
+	var got []string
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { got = r.Header["Cookie"] }))
+	defer s.Close()
+	target := strings.TrimPrefix(s.URL, "http://")
+	on, off := hideProxy(target).Handler(), Proxy{Target: target, Prefix: "/app/x"}.Handler()
+	twice, once := []string{"s=1; a=1;s=2", "s=3; b=1"}, []string{"s=1;a=1", "S=2; x"}
+	for _, c := range []struct {
+		name     string
+		h        http.Handler
+		path     string
+		socket   bool
+		in, want []string
+	}{
+		{"socket", on, "/app/x/a", true, twice, []string{"s=1; a=1", "b=1"}},
+		{"socket, no prefix", on, "/a", true, twice, []string{"s=1; a=1", "b=1"}},
+		{"socket, no repeat", on, "/app/x/a", true, once, once},
+		{"port", on, "/a", false, twice, twice},
+		{"port, prefix", on, "/app/x/a", false, twice, twice},
+		{"option off, socket", off, "/app/x/a", true, twice, twice},
+		{"option off, port", off, "/a", false, twice, twice},
+	} {
+		r := hideGet(c.path)
+		r.Header["Cookie"] = append([]string{}, c.in...)
+		if c.socket {
+			r = onSocket(r)
+		}
+		do(c.h, r)
+		if !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
+// A WebSocket upgrade gets the same cookies as any other request.
+func TestHidePrefixFirstCookieUpgrade(t *testing.T) {
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, buf, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer c.Close()
+		fmt.Fprintf(buf, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nX-Got: %s\r\n\r\n", strings.Join(r.Header["Cookie"], "|"))
+		buf.Flush()
+	}))
+	defer s.Close()
+	h := hideProxy(strings.TrimPrefix(s.URL, "http://")).Handler()
+	for _, c := range []struct {
+		socket bool
+		want   string
+	}{{true, "s=1; a=1"}, {false, "s=1; s=2; a=1"}} {
+		g := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if c.socket {
+				r = onSocket(r)
+			}
+			h.ServeHTTP(w, r)
+		}))
+		conn, err := net.Dial("tcp", g.Listener.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		conn.SetDeadline(time.Now().Add(10 * time.Second))
+		io.WriteString(conn, "GET /app/x/ws HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nCookie: s=1; s=2; a=1\r\n\r\n")
+		resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := resp.Header.Get("X-Got"); resp.StatusCode != http.StatusSwitchingProtocols || got != c.want {
+			t.Errorf("socket %v: %d, cookies %q, want %q", c.socket, resp.StatusCode, got, c.want)
+		}
+		conn.Close()
+		g.Close()
+	}
+}
+
+// The window and the short address each keep their session, with an app that
+// keeps the last cookie of a name.
+func TestHidePrefixTwoSessions(t *testing.T) {
+	valid := map[string]bool{}
+	n := 0
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		session := ""
+		for _, c := range r.Cookies() {
+			if c.Name == "s" {
+				session = c.Value
+			}
+		}
+		switch r.URL.Path {
+		case "/app/x/login":
+			n++
+			session = fmt.Sprint(n)
+			valid[session] = true
+			w.Header().Set("Set-Cookie", "s="+session+"; Path=/app/x")
+		case "/app/x/logout":
+			delete(valid, session)
+			w.Header().Set("Set-Cookie", "s=; Path=/app/x; Max-Age=0")
+		default:
+			if !valid[session] {
+				w.WriteHeader(http.StatusUnauthorized)
+			}
+		}
+	}))
+	defer s.Close()
+	h := Proxy{Target: strings.TrimPrefix(s.URL, "http://"), Prefix: "/app/x", HidePrefix: true}.Handler()
+
+	// setup signs in at both addresses, in this order. After the sign in at the
+	// stale one, the app forgets all its sessions, but the browser keeps the
+	// cookies: with stale first, only that one is stale, else both are.
+	setup := func(first, second, stale string) (visit func(address, path string) int, cookies func() int) {
+		t.Helper()
+		jar, _ := cookiejar.New(nil) // like browsers: no port, longest path first
+		visit = func(address, path string) int {
+			prefix := ""
+			if address == "window" {
+				prefix = "/app/x"
+			}
+			r := hideGet(prefix + path)
+			for _, c := range jar.Cookies(r.URL) {
+				r.AddCookie(c)
+			}
+			if address == "window" {
+				r = onSocket(r)
+			}
+			resp := do(h, r)
+			jar.SetCookies(r.URL, resp.Cookies())
+			return resp.StatusCode
+		}
+		cookies = func() int { return len(jar.Cookies(hideGet("/app/x/a").URL)) }
+		clear(valid)
+		for _, address := range []string{first, second} {
+			visit(address, "/login")
+			if address == stale {
+				clear(valid)
+			}
+		}
+		if cookies() != 2 {
+			t.Fatalf("%d cookies, want 2", cookies())
+		}
+		return visit, cookies
+	}
+	expect := func(what string, got, want int) {
+		t.Helper()
+		if got != want {
+			t.Errorf("%s: %d, want %d", what, got, want)
+		}
+	}
+
+	visit, _ := setup("short", "window", "short")
+	expect("stale short cookie, valid window cookie: window", visit("window", "/a"), 200)
+
+	visit, cookies := setup("window", "short", "short")
+	expect("both stale: window", visit("window", "/a"), 401)
+	visit("window", "/login")
+	expect("both stale, sign in in the window: window", visit("window", "/a"), 200)
+	expect("both stale, sign in in the window: short", visit("short", "/a"), 401)
+	visit("window", "/logout")
+	expect("sign out in the window: cookies", cookies(), 0)
+	expect("sign out in the window: window", visit("window", "/a"), 401)
+
+	visit, cookies = setup("window", "short", "window")
+	expect("stale window cookie, valid short cookie: short", visit("short", "/a"), 200)
+	expect("stale window cookie, valid short cookie: window", visit("window", "/a"), 401)
+	visit("window", "/login")
+	expect("stale window cookie, sign in in the window: window", visit("window", "/a"), 200)
+	expect("stale window cookie, sign in in the window: short", visit("short", "/a"), 200)
+	visit("short", "/logout")
+	expect("sign out at the short address: cookies", cookies(), 0)
+	expect("sign out at the short address: window", visit("window", "/a"), 401)
+	expect("sign out at the short address: short", visit("short", "/a"), 401)
 }
 
 func TestHidePrefixBodies(t *testing.T) {

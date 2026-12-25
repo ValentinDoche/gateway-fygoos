@@ -236,16 +236,19 @@ Origin: http://192.168.1.2:5666          (POST, fetch)</code></pre>
 </table>
 <pre><code>gateway -socket "$TRIM_APPDEST/app.sock" -settings "$TRIM_PKGVAR/settings" \
   -target 127.0.0.1:48989 -prefix /app/sonarr \
-  -hide-prefix -hide-prefix-in /initialize.json</code></pre>
-<p>The option needs v1.4.0 or later. In this section, the TCP port is the one from the <a href="#settings">settings file</a>, with External access on or off.</p>
+  -hide-prefix -hide-prefix-in /initialize.json \
+  -hide-prefix-in /Content/manifest.json</code></pre>
+<p>These two files are an example for Sonarr, Radarr and Prowlarr: the web manifest also holds the base URL. Each package confirms its own files.</p>
+<p>The option needs v1.4.0 or later. The rule for repeated cookies, below, comes with v1.4.1. In this section, the TCP port is the one from the <a href="#settings">settings file</a>, with External access on or off.</p>
 <p>The form of the request decides the form of the answer:</p>
 <table>
   <tr><th>Request</th><th>Answer</th></tr>
   <tr><td>TCP port, without the prefix</td><td>Without the prefix, within the limits below</td></tr>
-  <tr><td>TCP port, with the prefix</td><td>As without the option: bookmarks and links between apps keep working, and the address keeps the prefix. One exception: cookie deletions, below</td></tr>
-  <tr><td>Socket (FygoOS window)</td><td>As without the option, with the same exception</td></tr>
+  <tr><td>TCP port, with the prefix</td><td>As without the option: bookmarks and links between apps keep working, and the address keeps the prefix. One exception: deleted cookies, below</td></tr>
+  <tr><td>Socket (FygoOS window)</td><td>As without the option, with two exceptions: deleted cookies and repeated cookies, below</td></tr>
 </table>
-<p><strong>The exception.</strong> When the app deletes a cookie and gives it a path that is the prefix or below it, as many apps do to sign out, every answer deletes it both with and without the prefix. The browser may hold the cookie from either address. See <a href="#hide-cookies">the login cookie</a>.</p>
+<p><strong>Deleted cookies.</strong> When the app deletes a cookie and gives it a path that is the prefix or below it, as many apps do to sign out, every answer deletes it both with and without the prefix. The browser may hold the cookie from either address. See <a href="#hide-cookies">the login cookie</a>.</p>
+<p><strong>Repeated cookies (socket only).</strong> When a request from the window carries several cookies with the same name, only the first one is passed to the app. See <a href="#hide-repeated">two cookies with the same name</a>.</p>
 
 <h3 id="hide-package">In the package</h3>
 <ol>
@@ -308,7 +311,14 @@ Origin: http://192.168.1.2:5666          (POST, fetch)</code></pre>
   <li>A deletion with another path, such as <code>/</code>, or without a <code>Path</code>, is not sent twice. If the app sets its own login cookie on <code>/</code>, signing out on the port does not sign you out in the window, and the other way round. This is the same without the option.</li>
   <li>Browsers do not let an answer received over plain HTTP delete a cookie marked <code>Secure</code>. If the window is on HTTPS and the app marks its cookie <code>Secure</code>, signing out on the HTTP port leaves the window signed in.</li>
 </ul>
-<p>Library: <code>Proxy{..., HidePrefix: true, HidePrefixIn: []string{"/initialize.json"}}</code>.</p>
+<p id="hide-repeated"><strong>Two cookies with the same name.</strong> Once you have signed in at the short address, the browser sends two login cookies with the window's requests: the one of the prefix first, then the one of the short address. Some apps keep the last one (ASP.NET: Sonarr, Radarr, Prowlarr). An old cookie from the short address, which the app no longer accepts, could then send the window back to the login page, and signing in again did not help. Since v1.4.1, the gateway passes only the first cookie of each name to the app, for requests from the socket. This works as long as the cookies reach the gateway in the order above. Names are compared with their case. A request without a repeated name is not changed.</p>
+<ul>
+  <li>Requests with the prefix on the TCP port are not filtered. There, an old cookie from the short address can still make such an app ask to sign in again and again, for example from a bookmark with the prefix. Signing in at the short address repairs it.</li>
+  <li>If the window's cookie is the old one and the one of the short address is valid, the window asks to sign in once.</li>
+  <li>The rule relies on the order of the cookies: the browser must send the one of the prefix first, and FygoOS must keep that order.</li>
+  <li>An app that sets its login cookie without a <code>Path</code>, for example on a sign-in at <code>/app/myapp/api/login</code> on the port, gets a cookie stored under <code>/app/myapp/api</code>. For requests below that path, it comes before the window's own cookie, so the window gets the port's session there, and signing in again in the window does not replace it. Signing out on the port, from an address in the same folder such as <code>/app/myapp/api/logout</code>, clears it; signing out in the window does not. Apps that set a <code>Path</code>, the usual case, are not concerned.</li>
+</ul>
+<p>Library: <code>Proxy{..., HidePrefix: true, HidePrefixIn: []string{"/initialize.json", "/Content/manifest.json"}}</code>.</p>
 
 <h2 id="unavailable">Unavailable page</h2>
 <p>When the gateway cannot connect to the app (it is starting, restarting or stopped), it answers with status 502 and the <code>-unavailable</code> message. A page opened in the browser gets it as a small HTML page: the message, then "This page reloads by itself." It reloads every 5 seconds until the app answers, and keeps the address, query included.</p>
@@ -562,7 +572,7 @@ if !ok || uid != gatewayUID { // the UID FygoOS connects with
 <p>Requests whose method does not take a body (<code>GET</code>, <code>HEAD</code>) are refused with 400 when they carry one, on the socket and on the TCP port. A <code>GET</code> or <code>HEAD</code> sent with chunked transfer encoding is refused too, even with an empty body. <code>Content-Length: 0</code> is accepted, and other methods are passed on with their body.</p>
 
 <h3 id="sec-cookies">Cookies</h3>
-<p>On the socket, <code>Set-Cookie</code> headers with <code>Path=/</code> or no path get <code>Path=&lt;prefix&gt;</code> (e.g. <code>/app/qui</code>), so the browser only sends them to this app and not to FygoOS or other apps on the same origin. Other paths are kept. On the TCP port, a separate origin, cookies are not changed, except with <code>-hide-prefix</code>: a cookie whose path is the prefix then gets <code>Path=/</code>, and the browser sends it to every service on the same host name. A cookie with a path below the prefix is sent twice, with and without the prefix. With this option, when the app deletes a cookie and gives it a path that is the prefix or below it, the deletion is sent twice, on the socket too. Nothing is added to other deletions. See <a href="#hide-cookies">the login cookie</a>.</p>
+<p>On the socket, <code>Set-Cookie</code> headers with <code>Path=/</code> or no path get <code>Path=&lt;prefix&gt;</code> (e.g. <code>/app/qui</code>), so the browser only sends them to this app and not to FygoOS or other apps on the same origin. Other paths are kept. On the TCP port, a separate origin, cookies are not changed, except with <code>-hide-prefix</code>: a cookie whose path is the prefix then gets <code>Path=/</code>, and the browser sends it to every service on the same host name. A cookie with a path below the prefix is sent twice, with and without the prefix. With this option, when the app deletes a cookie and gives it a path that is the prefix or below it, the deletion is sent twice, on the socket too. Nothing is added to other deletions. Also with this option, only the first cookie of each name in a request from the socket is passed to the app. See <a href="#hide-cookies">the login cookie</a>.</p>
 
 <h3 id="sec-conns">Timeouts and connections</h3>
 <ul>
@@ -582,7 +592,7 @@ if !ok || uid != gatewayUID { // the UID FygoOS connects with
   <tr><td><code>Proxy.Target</code></td><td>App address, <code>host:port</code>.</td></tr>
   <tr><td><code>Proxy.Prefix</code></td><td>Gateway prefix. Added to requests that lack it, unless <code>StripPrefix</code>.</td></tr>
   <tr><td><code>Proxy.StripPrefix</code></td><td>Forward paths without the prefix.</td></tr>
-  <tr><td><code>Proxy.HidePrefix</code></td><td>TCP requests without the prefix get answers without it (<code>-hide-prefix</code>). Other requests are answered as without it, except that a cookie deletion whose path is the prefix or below it is sent with and without the prefix. <code>Handler</code> panics if <code>StripPrefix</code> is also set. See <a href="#hide-prefix">Short address on the port</a>.</td></tr>
+  <tr><td><code>Proxy.HidePrefix</code></td><td>TCP requests without the prefix get answers without it (<code>-hide-prefix</code>). Other requests are answered as without it, with two exceptions: a cookie deletion whose path is the prefix or below it is sent with and without the prefix, and on the socket only the first cookie of each name is passed to the app. <code>Handler</code> panics if <code>StripPrefix</code> is also set. See <a href="#hide-prefix">Short address on the port</a>.</td></tr>
   <tr><td><code>Proxy.HidePrefixIn</code></td><td><code>[]string</code>, path patterns of the other bodies that <code>HidePrefix</code> changes (<code>-hide-prefix-in</code>). <code>Handler</code> panics if <code>HidePrefix</code> is not set, or if a pattern is malformed, does not start with <code>/</code> or starts with the prefix.</td></tr>
   <tr><td><code>Proxy.Scripts</code></td><td><code>[]Script</code>, served at <code>&lt;prefix&gt;/__fygoos/&lt;Name&gt;</code> and added after <code>&lt;head&gt;</code>, in order.</td></tr>
   <tr><td><code>Proxy.CSP</code></td><td><code>CSPMode</code>: <code>CSPOff</code> (or empty), <code>CSPReport</code>, <code>CSPEnforce</code>. Any other value panics in <code>Handler</code>. See <a href="#sec-csp">Content-Security-Policy</a>.</td></tr>
@@ -633,7 +643,9 @@ if !ok || uid != gatewayUID { // the UID FygoOS connects with
   <tr><td>Page loads in the window, then assets and API calls get 401/403</td><td>The app compares <code>Origin</code>/<code>Referer</code> with <code>Host</code>, and FygoOS drops the port from <code>Host</code>. Use <a href="#host-origin"><code>-host-from-origin</code></a>.</td></tr>
   <tr><td>The prefix is still in the address with <code>-hide-prefix</code></td><td>The page was opened with the prefix (bookmark, or desktop entry whose <code>url</code> is not <code>/</code>), or the app gives its base URL in a file that no <code>-hide-prefix-in</code> names: search the app's scripts and JSON answers for the prefix. <code>hide-prefix:</code> lines in <code>gateway.log</code> name files that are too big. See <a href="#hide-limits">What keeps the prefix</a>.</td></tr>
   <tr><td>Still signed in after signing out, with <code>-hide-prefix</code></td><td>The app sets its login cookie on <code>/</code> and not on the prefix, or the window is on HTTPS and the cookie is marked <code>Secure</code>. Sign out in both the window and the port. See <a href="#hide-cookies">the login cookie</a>.</td></tr>
-  <tr><td>Asked to sign in again and again, with <code>-hide-prefix</code></td><td>Another app on the same host name may use the same cookie name, or both address forms are in use. See <a href="#hide-cookies">the login cookie</a>.</td></tr>
+  <tr><td>The window keeps asking to sign in, with <code>-hide-prefix</code></td><td>With gateway v1.4.0, an old login cookie from the short address can cause this: update the gateway to v1.4.1 or later. See <a href="#hide-repeated">two cookies with the same name</a>.</td></tr>
+  <tr><td>The port's address with the prefix keeps asking to sign in, with <code>-hide-prefix</code></td><td>An old login cookie from the short address. Sign in at the short address. See <a href="#hide-repeated">two cookies with the same name</a>.</td></tr>
+  <tr><td>Asked to sign in again from time to time, with <code>-hide-prefix</code></td><td>Another app on the same host name may use the same cookie name, or both address forms are in use. See <a href="#hide-cookies">the login cookie</a>.</td></tr>
   <tr><td>Page blank with <code>-hide-prefix</code>, fine at the address with the prefix</td><td>The browser console says that a script was blocked: the app sends its own <a href="#hide-limits">script hashes</a>, or a pattern names a script loaded with <code>integrity</code>.</td></tr>
   <tr><td>Live updates stall</td><td>Through a reverse proxy in front of the external port: disable buffering (nginx: <code>proxy_buffering off</code>) and pass WebSocket upgrades.</td></tr>
 </table>

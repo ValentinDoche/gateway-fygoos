@@ -37,9 +37,9 @@ type Proxy struct {
 	// HidePrefix keeps the prefix out of the browser's address bar on the TCP
 	// port, for an app that runs with base URL = Prefix: a request that comes
 	// without the prefix gets an answer without it. Requests with the prefix,
-	// and all socket requests, are answered as without this option, except when
-	// the app deletes a cookie (see below). In the answers without the prefix
-	// it changes:
+	// and all socket requests, are answered as without this option, except for
+	// deleted and repeated cookies (see below). In the answers without the
+	// prefix it changes:
 	//   - Location and Refresh: paths, and URLs on the request's own host. The
 	//     prefix alone becomes "/", except in the answer to "/", where the
 	//     browser would loop;
@@ -56,6 +56,13 @@ type Proxy struct {
 	// it from either address. A cookie of the same name and Path that another
 	// service on the same host name set is deleted too. Nothing is added to a
 	// deletion with another Path or none, such as "/".
+	//
+	// On the socket, only the first cookie of each name is passed to the app:
+	// the browser sends the cookie of the prefix first, then the one of the
+	// address without the prefix, which can be stale, and some apps keep the
+	// last. A request with the prefix on the TCP port is not changed, so a stale
+	// cookie can still reach the app there: signing in at the address without
+	// the prefix repairs it.
 	//
 	// URLs in other bodies (API answers) and headers (Link, Content-Location)
 	// keep the prefix, which works too, and so does the body of a partial answer
@@ -282,6 +289,9 @@ func (p Proxy) Handler() http.Handler {
 		hide := hider != nil && bare && !FromSocket(r)
 		if hide {
 			r = hider.mark(r, r.URL.Path)
+		}
+		if hider != nil && FromSocket(r) {
+			firstCookies(r.Header)
 		}
 		r.URL.Path, r.URL.RawPath = path, ""
 		// HTML must come uncompressed or gzipped so it can be changed. Pages

@@ -40,7 +40,10 @@ Responses are streamed (SSE) and WebSockets pass through.
 
 With `-hide-prefix`, the gateway removes the prefix from redirects, cookie paths, HTML pages (not the values of their form fields) and the files named with `-hide-prefix-in`. Other answers keep it, and prefixed addresses still work on the port. The package must also set the `url` of its new-tab desktop entry to `/`.
 
-Requests with the prefix and the FygoOS window are answered as before, with one exception: when the app deletes a cookie whose path is the prefix or below it, as many apps do to sign out, the gateway deletes it both with and without the prefix.
+Requests with the prefix and the FygoOS window are answered as before, with two exceptions:
+
+- when the app deletes a cookie whose path is the prefix or below it, as many apps do to sign out, the gateway deletes it both with and without the prefix;
+- for the window, only the first cookie of each name is passed to the app (v1.4.1 or later), so an old login cookie from the short address does not keep the window on the login page. This relies on the cookies reaching the gateway in the order the browser sends them, the one of the prefix first.
 
 The cost: the app's login cookie is set on `/`, and cookies ignore ports, so the browser also sends it to the other services on the same host name. Two apps with the same cookie name overwrite each other's cookie. An app that sends its own Content-Security-Policy with script hashes may not fit. See the [docs](https://htmlpreview.github.io/?https://github.com/ValentinDoche/gateway-fygoos/blob/main/docs/index.html#hide-prefix) for the limits.
 
